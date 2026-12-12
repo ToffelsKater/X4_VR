@@ -226,6 +226,19 @@ Eye dump: create `reports/captures/dump.txt`, which writes `eye-0.raw`, `eye-1.r
   in-game hotkeys to move/resize the screen that save back to stereo.txt. Related: #18.
   Launcher fields done 2026-10-17: profile keys, 0.5 to 10 m, written to stereo.txt live (the
   layer places the screen every frame). Not checked in the headset yet. Hotkeys not done.
+- **Lean distance cap located (2026-11-13, not implemented):** head translation stops at
+  0.25 m per axis, and the cap is in X4's code. 9.00: the FreeTrack position accessor
+  (vtable slot 0x108, `0xf377b0`) returns `position * (1/180)` clamped to [-1, 1]. Then
+  Camera code at `0x98006e` calls tracker vtable slot 0x170 (`0xf36330`, returns
+  {0.25, 0.25, 0.25, 0} from RVA 0x2cc1140), multiplies, and writes `Camera+0x590`. The cockpit
+  and on foot both use this path. No later clamp was seen in that function. Plan: swap slot
+  0x170 in the FreeTrack vtable only, with `swap_slot`, to return 0.25*k. Do not patch the
+  function or its constants: 4 tracker classes and other code share them. Divide `pos_scale`
+  by k where it is applied (`data->x/y/z` and `eye_offsets.delta` in FTGetData) so the scale
+  stays 1:1. Expose a `lean_range` setting in metres (0.25 = today, proposed default 0.5),
+  with a launcher field. Open: other callers of slot 0x170 (only one found), the 8.00 slot
+  offset, the Linux OpenTrack slot, and the head passing through cockpit walls at long lean
+  (X4 has no head collision). Needs a headset check.
 
 ---
 
