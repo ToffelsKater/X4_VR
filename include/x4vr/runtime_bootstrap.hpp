@@ -149,7 +149,10 @@ struct StereoSettings { bool stereo = true; int delay = 2, recenter = 0; float i
     // between them splits the eyes. Submit each eye's pose rotated by the game camera's turn
     // since the newest image (SteamVR then aligns both). 0 off, 1 on foot, 2 always (in the
     // cockpit it misaligns the interior during ship turns instead).
-    int turn_comp = 1; };
+    int turn_comp = 1;
+    // stereo=2, experimental (docs/MULTIVIEW_PLAN.md): the Vulkan layer draws both eyes from every X4
+    // frame. stereo is false then: one head-centre pose per frame. Read when X4 creates its device.
+    bool multiview = false; };
 StereoSettings stereo_settings(); // cached; a background thread re-reads stereo.txt every 500 ms
 // File I/O on that background thread, in call order: X4's threads and the submission thread
 // never wait on the disk. append false replaces the file.

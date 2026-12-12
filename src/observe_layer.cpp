@@ -17,6 +17,8 @@
 #include "observe_memory.hpp"
 #include "native_camera.hpp"
 #include "camera_sampling.hpp"
+#include "frame_inventory.hpp"
+#include "multiview.hpp"
 #include <x4vr/runtime_bootstrap.hpp>
 #include <x4vr/vulkan_extensions.hpp>
 #include <x4vr/eye_targets.hpp>
@@ -179,6 +181,8 @@ bool openvr_bootstrap_enabled() {
 }
 // Shader modules (with their SPIR-V), pipelines and descriptor layouts are logged only for
 // diagnostics (observe.ps1 -Shaders): X4 keeps creating them for minutes into play.
+float environment_number(const wchar_t* name) { wchar_t value[32]{}; return GetEnvironmentVariableW(name, value, 32) ? float(_wtof(value)) : 0.f; }
+bool multiview_wanted() { return environment_number(L"X4VR_MULTIVIEW") != 0 || x4vr::stereo_settings().multiview; }
 bool shaders_enabled() {
     static const bool enabled = [] { wchar_t value[8]{}; return GetEnvironmentVariableW(L"X4VR_CAPTURE_SHADERS", value, 8) == 1 && value[0] == L'1'; }();
     return enabled;
@@ -429,6 +433,12 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical, 
         log([&](auto& s) { s << "{\"event\":\"openvr_bootstrap_failed\",\"stage\":\"device\",\"error\":" << quote(error.what()) << '}'; });
         *output = VK_NULL_HANDLE; return VK_ERROR_INITIALIZATION_FAILED;
     } catch (...) { *output = VK_NULL_HANDLE; return VK_ERROR_INITIALIZATION_FAILED; }
+    std::optional<x4vr::multiview::Enable> multiview; // native stereo: X4's own device only
+    if (multiview_wanted() && !x4vr::is_runtime_bootstrap_thread()) {
+        multiview.emplace(physical, reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+            parent->gipa(parent->instance, "vkGetPhysicalDeviceFeatures2")), augmented);
+        if (!multiview->on()) log([](auto& s) { s << "{\"event\":\"multiview_unsupported\"}"; });
+    }
     chain->u.pLayerInfo = chain->u.pLayerInfo->pNext;
     const auto result = create(physical, &augmented, alloc, output);
     if (result != VK_SUCCESS) return result;
@@ -441,8 +451,21 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical, 
     reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(parent->gipa(parent->instance, "vkGetPhysicalDeviceMemoryProperties"))(physical, &data.memory_properties);
     // Mapped-memory tracking: turn compensation reads the camera uniform, memory_enabled() logs samples.
     observe([&] { data.memory = std::make_shared<x4vr::observe::MemoryTracker>(); });
-#define RESOLVE(name) data.name = reinterpret_cast<PFN_vk##name>(gdpa(*output, "vk" #name));
+    // X4's calls go through the multiview hooks, the presenter's own copies do not.
+    auto game_gdpa = gdpa;
+    if (multiview && multiview->on()) {
+        x4vr::multiview::Options options;
+        options.eye_x[1] = environment_number(L"X4VR_MULTIVIEW_IPD")/2; options.eye_x[0] = -options.eye_x[1];
+        options.compare_every = uint32_t(environment_number(L"X4VR_MULTIVIEW_COMPARE"));
+        options.write = [](const std::string& text) { log([&](auto& s) { s << text; }); };
+        x4vr::multiview::device_created(*output, data.memory_properties, gdpa, data.set_loader_data, options);
+        game_gdpa = x4vr::multiview::get_proc;
+    }
+#define RESOLVE(name) data.name = reinterpret_cast<PFN_vk##name>(game_gdpa(*output, "vk" #name));
     DEVICE_FUNCTIONS(RESOLVE)
+    RESOLVE(GetSwapchainImagesKHR)
+#undef RESOLVE
+#define RESOLVE(name) if (!data.name) data.name = reinterpret_cast<PFN_vk##name>(gdpa(*output, "vk" #name));
     PRESENTER_FUNCTIONS(RESOLVE)
 #undef RESOLVE
     if (vr_family != UINT32_MAX && data.GetDeviceQueue) {
@@ -454,6 +477,9 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical, 
     }
     try { std::lock_guard lock(state_mutex); devices.emplace(key(*output), data); }
     catch (...) { data.DestroyDevice(*output, alloc); *output = VK_NULL_HANDLE; return VK_ERROR_OUT_OF_HOST_MEMORY; }
+    if (!x4vr::is_runtime_bootstrap_thread()) observe([&] {
+        x4vr::inventory::device_created(parent->instance, physical, *output, *ci, parent->gipa, game_gdpa, [](const std::string& text) { log([&](auto& s) { s << text; }); });
+    });
     VkPhysicalDeviceProperties properties{};
     reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(parent->gipa(parent->instance, "vkGetPhysicalDeviceProperties"))(physical, &properties);
     log([&](auto& s) {
@@ -496,6 +522,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorSetLayout(VkDevice devic
     const VkAllocationCallbacks* alloc, VkDescriptorSetLayout* output) {
     const auto data = device_for(device); if (!data) return VK_ERROR_INITIALIZATION_FAILED;
     const auto result = data->CreateDescriptorSetLayout(device, ci, alloc, output);
+    if (result == VK_SUCCESS) observe([&] { x4vr::inventory::descriptor_layout(*output, *ci); });
     if (result == VK_SUCCESS && shaders_enabled()) log([&](auto& s) {
         s << "{\"event\":\"descriptor_layout\",\"layout\":" << handle(*output) << ",\"bindings\":[";
         for (uint32_t i = 0; i < ci->bindingCount; ++i) {
@@ -762,7 +789,7 @@ void barrier(const Device& d, VkCommandBuffer command, VkImage image, VkImageLay
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.oldLayout = from; b.newLayout = to; b.srcAccessMask = src; b.dstAccessMask = dst;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = image; b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    b.image = image; b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
     d.CmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
                          0, nullptr, 0, nullptr, 1, &b);
 }
@@ -832,7 +859,10 @@ VkSemaphore presenter_copy(const Device& d, VkQueue queue, const VkPresentInfoKH
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     check(d.BeginCommandBuffer(command, &begin), "vkBeginCommandBuffer");
     const auto source = p.images[info->pImageIndices[0]];
-    barrier(d, command, source, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    // With multiview, X4 presents one of our two-layer images, which rests in the transfer layout.
+    const bool two_eyes = x4vr::multiview::active();
+    const auto resting = two_eyes ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barrier(d, command, source, resting, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     for (uint32_t target = 0; target < 2; ++target) {
         if (slot_of[target] == UINT32_MAX) continue;
@@ -849,6 +879,7 @@ VkSemaphore presenter_copy(const Device& d, VkQueue queue, const VkPresentInfoKH
         }
         VkImageCopy copy{};
         copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        if (two_eyes && !p.theater) copy.srcSubresource.baseArrayLayer = target;
         copy.dstOffset = p.offset;
         copy.extent = {p.extent.width, p.extent.height, 1};
         d.CmdCopyImage(command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
@@ -875,7 +906,7 @@ VkSemaphore presenter_copy(const Device& d, VkQueue queue, const VkPresentInfoKH
     LARGE_INTEGER copied_at{}; QueryPerformanceCounter(&copied_at);
     p.probe_frames[at] = {number, uint64_t(copied_at.QuadPart), eye};
     ++p.probe_count;
-    barrier(d, command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    barrier(d, command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, resting,
             VK_ACCESS_TRANSFER_READ_BIT, 0);
     p.dump_pending = false;
     if (p.has_image(0) && p.has_image(1) && x4vr::take_request("dump.txt")) {
@@ -1213,6 +1244,7 @@ void write_timeline(std::vector<SubmitRecord> records, uint64_t next) {
     x4vr::write_file_later(capture_root()/"submit_trace.txt", out.str(), false);
 }
 void compositor_loop(Device d) {
+    const x4vr::multiview::Bypass runtime_objects;
     auto& p = presenter();
     // Mostly blocked in the runtime; once it returns, Submit has ~3 ms before the frame latches.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -1515,6 +1547,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice device, cons
         s << "{\"event\":\"swapchain\",\"result\":" << result << ",\"width\":" << ci->imageExtent.width
           << ",\"height\":" << ci->imageExtent.height << ",\"format\":" << ci->imageFormat << ",\"usage\":" << ci->imageUsage << '}';
     });
+    if (result == VK_SUCCESS) observe([&] { x4vr::inventory::swapchain_created(*output, *ci); });
     if (result == VK_SUCCESS && data->runtime && (ci->imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) observe([&] {
         auto& p = presenter();
         std::lock_guard lock(p.mutex);
@@ -1548,7 +1581,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkP
     auto& p = presenter();
     std::unique_lock lock(p.mutex);
     VkSemaphore copied{};
-    try { copied = presenter_copy(*data, queue, info); }
+    try { x4vr::multiview::Bypass runtime_objects; copied = presenter_copy(*data, queue, info); }
     catch (const std::exception& error) {
         p.failed = true;
         OutputDebugStringA(("X4VR presenter disabled: "+std::string(error.what())+"\n").c_str());
@@ -1562,7 +1595,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkP
     if (!copied || async) lock.unlock();
     const auto result = data->QueuePresentKHR(queue, &forwarded);
     if (lock.owns_lock()) {
-        try { presenter_submit(*data, queue); } catch (...) {}
+        try { x4vr::multiview::Bypass runtime_objects; presenter_submit(*data, queue); } catch (...) {}
         lock.unlock();
     }
     const auto settings = x4vr::stereo_settings();
@@ -1576,6 +1609,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkP
         while (std::chrono::steady_clock::now() < until) YieldProcessor();
     }
     const auto frame = ++present_count;
+    observe([&] { x4vr::inventory::presented(frame); });
     if (frame <= 5 || frame % 300 == 0) log([&](auto& s) {
         s << "{\"event\":\"present\",\"number\":" << frame << ",\"result\":" << result << ",\"tick\":" << GetTickCount64() << '}';
     });
@@ -1586,6 +1620,7 @@ EXPORT VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSets(VkDevice device, uint32
     const auto data = device_for(device); if (!data) return;
     data->UpdateDescriptorSets(device, count, writes, copy_count, copies);
     if (data->memory) observe([&] { data->memory->update(count, writes, copy_count, copies); });
+    observe([&] { x4vr::inventory::descriptor_writes(count, writes, copy_count); });
     if (!shaders_enabled() || update_count.fetch_add(1) >= 2048) return;
     for (uint32_t i = 0; i < count; ++i) {
         const auto& w = writes[i];
@@ -1639,6 +1674,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(VkDevice device, const Vk
     const VkAllocationCallbacks* alloc, VkDeviceMemory* output) {
     const auto d = device_for(device); if (!d) return VK_ERROR_INITIALIZATION_FAILED;
     const auto result = d->AllocateMemory(device, ci, alloc, output);
+    if (result == VK_SUCCESS) observe([&] { x4vr::inventory::memory_allocated(*ci); });
     if (result == VK_SUCCESS && d->memory) observe([&] {
         d->memory->allocate(*output, ci->allocationSize, d->memory_properties.memoryTypes[ci->memoryTypeIndex].propertyFlags);
     });
@@ -1737,6 +1773,8 @@ EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance
     const auto data = instance_for(instance); if (!data) return nullptr;
     const auto next = data->gipa(instance, name);
     if (next) if (const auto intercepted = device_intercept(name)) return intercepted;
+    if (next) if (const auto intercepted = x4vr::inventory::intercept(VK_NULL_HANDLE, name)) return intercepted;
+    if (next) if (const auto intercepted = x4vr::multiview::intercept(name)) return intercepted;
     return next;
 }
 EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char* name) {
@@ -1744,7 +1782,9 @@ EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice dev
     if (!std::strcmp(name, "vkGetDeviceProcAddr")) return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr);
     const auto data = device_for(device); if (!data) return nullptr;
     const auto next = data->gdpa(device, name);
+    if (next) if (const auto intercepted = x4vr::inventory::intercept(device, name)) return intercepted;
     if (next) if (const auto intercepted = device_intercept(name)) return intercepted;
+    if (next && x4vr::multiview::active()) return x4vr::multiview::get_proc(device, name);
     return next;
 }
 EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetPhysicalDeviceProcAddr(VkInstance instance, const char* name) {

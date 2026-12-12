@@ -121,6 +121,58 @@ Eye dump: create `reports/captures/dump.txt`, which writes `eye-0.raw`, `eye-1.r
 
 ## Known limits / next work
 
+- **HIGH PRIORITY: native stereo through Vulkan multiview and a clip-space eye matrix
+  (issue #16, 2026-11-28, in progress).** RSRaven pointed to Patola's X4VRMOD
+  (github.com/Patola/X4VRMOD, v1.0.0, Linux only), which draws both eyes inside X4's Vulkan
+  renderer from one draw stream. X4 is Vulkan on Windows too, and our layer is a Vulkan layer,
+  so the method should carry over. It answers the open question of #16: our comm-camera native
+  stereo (branch `native-stereo`) makes X4 cull and submit the scene twice (77 to 57 fps in one
+  cockpit scene); multiview submits once, so the extra CPU work is close to zero. Fragment
+  shading still doubles; their 1.2-1.4x GPU figure is an estimate, never measured (vsync capped
+  their readings until they added a present-mode override).
+  How it works, from their DESIGN.md and docs/frame-analysis.md:
+  - X4 bakes each object's full MVP on the CPU, camera-relative. The view matrix in the per-view
+    UBO is the identity, so writing an eye offset into `M_view` or `M_viewprojection` does
+    nothing to geometry (only lighting moves; matches our 2026-09-25 finding at 0x77a376).
+  - The eye offset collapses to one constant clip-space matrix per eye,
+    `K_eye = P * T(-d) * P^-1`. Patch every vertex shader at `vkCreateShaderModule` to end with
+    `gl_Position = K[gl_ViewIndex] * gl_Position`. K changes only with IPD, FOV or resolution.
+  - Enable `VK_KHR_multiview` on the scene render passes; scene targets become 2-layer images.
+  - Per eye, patch the per-view UBO matrices that deferred lighting uses to rebuild position
+    from depth: `M_invprojection`, `M_invprojection_uj`, `M_viewinverse` (their main lighting
+    bug was `M_invprojection_uj`). Shadow cascades (`M_shadowCSM*`) are light-space: keep them
+    shared, do not double the shadow passes.
+  - The lighting passes read the G-buffer as subpass inputs, which multiview indexes per view
+    with no shader change. The input-attachment descriptors must name the same 2-layer views
+    as the framebuffer, or view 1 reads nothing.
+  - The exposure reduction chain (4096x1 targets) already gives one shared exposure from the
+    left eye; leave it alone.
+  Pitfalls they hit:
+  - Multiview covers only work inside a render pass. Copies, blits, resolves and clears
+    outside a pass touch layer 0 only: widen a region that starts at layer 0 and covers one
+    layer to both layers (`vkCmdCopyImage`, `vkCmdBlitImage`, `vkCmdResolveImage`,
+    `vkCmdClearColorImage`). Validation reports nothing; the second eye just goes black.
+  - Compute dispatches also see layer 0 only. They turn off AA, SSAO, SSR, glow, uiglow,
+    chromatic aberration, color correction and distortion in VR. Players lose those effects
+    unless the compute passes get per-layer handling.
+  - The cockpit HUD is 2D whose screen positions the CPU projects each frame; it has no depth,
+    so K cannot move it. Their HUD sits at infinity and drifts off its cockpit anchor; they
+    call a shader fix a dead end. UI hit-testing is also CPU-side in unshifted screen space.
+    Our comm-camera stereo has the HUD in the left eye only, so this is a gap either way.
+  - X4 culls for one camera, so the outer edge of each eye may miss objects (our inference,
+    small at 64 mm IPD).
+  - Their log runs past 150 numbered debugging steps, mostly per-eye lighting and shadow
+    mismatches. Expect a large effort.
+  License: GPL-3.0 with an extra permission for the Linux X4 build only. Do not copy their
+  code; reimplement the technique from the docs, without their source open while writing.
+  Plan (2026-12-04): `docs/MULTIVIEW_PLAN.md`, stages 0-6 with measured gates, opt-in mode
+  `stereo=2`. Progress (2026-12-12, branch `multiview`): the shader patcher is done and tested
+  (stage 1) and X4's frame is recorded (stage 0, `docs/MULTIVIEW_FRAME_MAP.md`); the Vulkan
+  hooks (stage 2, the hard part) run in X4 with two
+  identical eyes and no validation errors of their own; two eyes cost 1.86x the GPU
+  time of one; next is the eye distance (stage 3). Nothing is visible in the game yet. RSRaven (RTX 2080, Quest 3, SteamVR) offered to test builds and send logs.
+  X4 updated 2026-12-03 (Steam build 27093066, 9.00 hotfix): code_scan_tests finds every
+  signature at moved addresses; the hash-pinned native-stereo module no longer matches.
 - AFR gives 45 Hz per eye, and stale-eye parallax is not reprojected. Temporal AA/DLSS history
   crosses eyes.
 - Pair mode (`pair=1`: both eyes rendered back to back, 90 Hz per eye) needs X4 at 180 fps.

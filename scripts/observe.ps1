@@ -6,6 +6,11 @@ param(
     [switch]$NativeCamera,
     [switch]$StackTrace,
     [switch]$Shaders,
+    [switch]$Inventory,
+    [switch]$Multiview,       # both eyes from every frame (docs/MULTIVIEW_PLAN.md)
+    [int]$CompareEyes = 0,    # with -Multiview: log how far both eyes of every n-th frame differ
+    [double]$EyeDistance = 0, # with -Multiview: metres between the eyes; 0 = identical eyes
+    [string]$Validation = '', # directory of VkLayer_khronos_validation.json; messages go to validation.txt
     [switch]$OpenVRBootstrap,
     [switch]$PoseHook,
     [switch]$HeadLook,
@@ -57,6 +62,16 @@ $start.Environment['X4VR_CAPTURE_MEMORY'] = $(if ($Memory -or $NativeCamera -or 
 $start.Environment['X4VR_CAPTURE_NATIVE_CAMERA'] = $(if ($NativeCamera) { '1' } else { '0' })
 $start.Environment['X4VR_CAPTURE_STACK'] = $(if ($StackTrace) { '1' } else { '0' })
 $start.Environment['X4VR_CAPTURE_SHADERS'] = $(if ($Shaders) { '1' } else { '0' }) # shader modules and pipelines to events.jsonl
+$start.Environment['X4VR_CAPTURE_INVENTORY'] = $(if ($Inventory) { '1' } else { '0' }) # render passes, images and frames to events.jsonl
+$start.Environment['X4VR_MULTIVIEW'] = $(if ($Multiview) { '1' } else { '0' })
+$start.Environment['X4VR_MULTIVIEW_COMPARE'] = "$CompareEyes"
+$start.Environment['X4VR_MULTIVIEW_IPD'] = $EyeDistance.ToString([Globalization.CultureInfo]::InvariantCulture)
+if ($Validation) {
+    $start.Environment['VK_ADD_LAYER_PATH'] += ';' + $Validation
+    $start.Environment['VK_INSTANCE_LAYERS'] += ';VK_LAYER_KHRONOS_validation' # listed last: checks what the mod sends to the driver
+    $start.Environment['VK_LAYER_LOG_FILENAME'] = Join-Path $projectRoot 'reports/captures/validation.txt'
+    $start.Environment['VK_LAYER_DEBUG_ACTION'] = 'VK_DBG_LAYER_ACTION_LOG_MSG'
+}
 $start.Environment['X4VR_OPENVR_BOOTSTRAP'] = $(if ($OpenVRBootstrap) { '1' } else { '0' })
 $start.Environment['X4VR_HEAD_LOOK'] = $(if ($HeadLook) { '1' } else { '0' })
 $start.Environment['X4VR_GAME_ARGS'] = $GameArgs

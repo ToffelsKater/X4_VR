@@ -295,7 +295,7 @@ StereoSettings read_settings() {
         if (split == std::string::npos) continue;
         const auto key = line.substr(0, split);
         const auto value = std::atof(line.c_str()+split+1);
-        if (key == "stereo") next.stereo = value != 0;
+        if (key == "stereo") { next.multiview = value == 2; next.stereo = value != 0 && !next.multiview; }
         else if (key == "delay") next.delay = static_cast<int>(value);
         else if (key == "ipd_scale") next.ipd_scale = static_cast<float>(value);
         else if (key == "yaw_gain") next.yaw_gain = static_cast<float>(value);
