@@ -62,7 +62,7 @@ public:
                 a.at(3) = view_entry(stage->second, a.at(3));
                 ++result.bindless;
             }
-            if (graphics && options_.shift && instruction.op == OpReturn && entry_.count(function) && entry_.at(function) == model_vertex && world()) {
+            if (graphics && instruction.op == OpReturn && entry_.count(function) && entry_.at(function) == model_vertex && world()) {
                 shift_position();
                 ++result.positions;
             }
@@ -217,7 +217,7 @@ private:
                     throw Refused("unknown use of the inverse projection");
             }
         }
-        if (options_.shift && world() && !position_variable_) throw Refused("no Position output");
+        if (world() && !position_variable_) throw Refused("no Position output");
     }
     // X4 rebuilds positions from depth as M_invprojection * vec4(x, y, depth, 1). A constant depth
     // of 1 (the near plane) is only used to get the direction through a pixel.

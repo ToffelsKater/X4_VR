@@ -24,7 +24,7 @@ EyeTargets::EyeTargets(const EyeTargetContext& context, VkExtent2D extent, VkFor
         throw std::invalid_argument("Unsupported eye color format");
     // Stencil variants require a different aspect/view contract. Add explicitly
     // when X4's target layout is known, rather than silently dropping stencil.
-    if (depth != VK_FORMAT_D32_SFLOAT && depth != VK_FORMAT_D16_UNORM)
+    if (depth != VK_FORMAT_UNDEFINED && depth != VK_FORMAT_D32_SFLOAT && depth != VK_FORMAT_D16_UNORM)
         throw std::invalid_argument("Unsupported eye depth format");
     create_image_ = resolve<PFN_vkCreateImage>(context, "vkCreateImage");
     destroy_image_ = resolve<PFN_vkDestroyImage>(context, "vkDestroyImage");
@@ -49,7 +49,7 @@ void EyeTargets::initialize() {
         create_attachment(eye.color, color_format_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT);
-        create_attachment(eye.depth, depth_format_, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+        if (depth_format_ != VK_FORMAT_UNDEFINED) create_attachment(eye.depth, depth_format_, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     }
 }

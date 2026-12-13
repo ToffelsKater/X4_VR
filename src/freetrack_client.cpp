@@ -419,6 +419,14 @@ extern "C" __declspec(dllexport) BOOL __cdecl FTGetData(FreeTrackData* data) {
                 eye_head[e] = x4vr::multiply(head, head_from_eye);
             }
             alternate = true;
+        } else if (settings.multiview) {
+            // The layer's shaders move the right eye along camera x. X4 gets the left eye, still added at
+            // use: that is where the reprojection pose is recorded. Its picture is the plain one (theater, menus).
+            static const auto eyes = runtime->eye_setup().head_from_eye;
+            auto left = x4vr::Matrix::identity();
+            for (int r = 0; r < 3; ++r) left.m[r][3] = settings.ipd_scale*eyes[0].m[r][3];
+            eye_head[0] = eye_head[1] = x4vr::multiply(head, left);
+            alternate = true;
         }
         // On foot Camera::GetOffset applies what the bridge read one frame later (walk_at_use, half_xor_walk).
         const bool at_use = alternate && (!walking || settings.walk_at_use) && settings.eye_at_use && eye_hook_ready(data);

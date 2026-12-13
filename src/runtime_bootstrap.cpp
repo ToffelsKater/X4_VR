@@ -281,6 +281,7 @@ bool origin_known = false;
 std::atomic_bool external_shown{false};
 std::mutex settings_mutex;
 StereoSettings cached;
+std::atomic_int fixed_multiview{-1}; // fix_multiview: -1 not decided yet
 std::string capture_dir() {
     char root[1024]{};
     return GetEnvironmentVariableA("X4VR_CAPTURE_DIR", root, sizeof(root)) ? std::string(root) : std::string();
@@ -402,9 +403,13 @@ void start_background() {
 }
 StereoSettings stereo_settings() {
     start_background();
-    std::lock_guard lock(settings_mutex);
-    return cached;
+    StereoSettings s;
+    { std::lock_guard lock(settings_mutex); s = cached; }
+    if (const int fixed = fixed_multiview; fixed == 1) { s.multiview = true; s.stereo = false; }
+    else if (fixed == 0 && s.multiview) { s.multiview = false; s.stereo = true; }
+    return s;
 }
+void fix_multiview(bool on) { fixed_multiview = on; }
 void write_file_later(std::filesystem::path path, std::string text, bool append) {
     start_background();
     auto& b = background();

@@ -154,6 +154,9 @@ struct StereoSettings { bool stereo = true; int delay = 2, recenter = 0; float i
     // frame. stereo is false then: one head-centre pose per frame. Read when X4 creates its device.
     bool multiview = false; };
 StereoSettings stereo_settings(); // cached; a background thread re-reads stereo.txt every 500 ms
+// Layer, when X4's device exists: whether it draws both eyes per frame. From then on stereo_settings()
+// reports that mode whatever stereo.txt says; stereo=2 without it means alternate eyes.
+void fix_multiview(bool on);
 // File I/O on that background thread, in call order: X4's threads and the submission thread
 // never wait on the disk. append false replaces the file.
 void write_file_later(std::filesystem::path path, std::string text, bool append);

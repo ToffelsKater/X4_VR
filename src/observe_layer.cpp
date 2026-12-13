@@ -183,6 +183,24 @@ bool openvr_bootstrap_enabled() {
 // diagnostics (observe.ps1 -Shaders): X4 keeps creating them for minutes into play.
 float environment_number(const wchar_t* name) { wchar_t value[32]{}; return GetEnvironmentVariableW(name, value, 32) ? float(_wtof(value)) : 0.f; }
 bool multiview_wanted() { return environment_number(L"X4VR_MULTIVIEW") != 0 || x4vr::stereo_settings().multiview; }
+// Eye positions along camera x in metres, for the shaders of X4's device. The part both eyes share
+// belongs to the head pose (FreeTrack client).
+std::array<float, 2> multiview_eyes(x4vr::RuntimeBootstrap* runtime) {
+    float apart = environment_number(L"X4VR_MULTIVIEW_IPD"); // tests without a headset
+    const char* source = "environment";
+    if (!apart && runtime) {
+        const auto eyes = runtime->eye_setup().head_from_eye;
+        apart = eyes[1].m[0][3]-eyes[0].m[0][3]; source = "headset";
+        // ponytail: OpenXR knows the eyes only after the first present, too late for the shaders;
+        // remember the headset's value for the next start if 63 mm turns out wrong for someone.
+        if (!(apart > 0.04f && apart < 0.09f)) { apart = 0.063f; source = "assumed"; }
+        apart *= x4vr::stereo_settings().ipd_scale;
+    }
+    log([&](auto& s) { s << "{\"event\":\"multiview_eyes\",\"apart\":" << apart << ",\"source\":\"" << source << "\"}"; });
+    // The left eye is X4's own camera, so its picture is the plain one: the theater screen, menus and mouse,
+    // and copies of the main picture (cube faces) need nothing else. The right eye sits one distance further.
+    return {0, apart};
+}
 bool shaders_enabled() {
     static const bool enabled = [] { wchar_t value[8]{}; return GetEnvironmentVariableW(L"X4VR_CAPTURE_SHADERS", value, 8) == 1 && value[0] == L'1'; }();
     return enabled;
@@ -455,12 +473,14 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical, 
     auto game_gdpa = gdpa;
     if (multiview && multiview->on()) {
         x4vr::multiview::Options options;
-        options.eye_x[1] = environment_number(L"X4VR_MULTIVIEW_IPD")/2; options.eye_x[0] = -options.eye_x[1];
+        const auto eyes = multiview_eyes(parent->runtime.get());
+        options.eye_x[0] = eyes[0]; options.eye_x[1] = eyes[1];
         options.compare_every = uint32_t(environment_number(L"X4VR_MULTIVIEW_COMPARE"));
         options.write = [](const std::string& text) { log([&](auto& s) { s << text; }); };
         x4vr::multiview::device_created(*output, data.memory_properties, gdpa, data.set_loader_data, options);
         game_gdpa = x4vr::multiview::get_proc;
     }
+    if (!x4vr::is_runtime_bootstrap_thread()) x4vr::fix_multiview(x4vr::multiview::active());
 #define RESOLVE(name) data.name = reinterpret_cast<PFN_vk##name>(game_gdpa(*output, "vk" #name));
     DEVICE_FUNCTIONS(RESOLVE)
     RESOLVE(GetSwapchainImagesKHR)
@@ -602,8 +622,12 @@ struct Presenter {
     VkOffset3D offset{};
     float span_x{}, span_y{};
     // Each eye rotates through a ring of texture objects, so the submission thread can keep
-    // showing one image while the game writes the next.
-    static constexpr uint32_t ring_size = 3;
+    // showing one image while the game writes the next. With multiview every X4 frame fills both
+    // eyes, not every second one, so it needs twice as many: one shown, up to three still being drawn,
+    // one newest, one spare. With 3 each finished image was overwritten before its turn (2026-12-12,
+    // X4 at 70 fps on the GPU limit: 25 new images per second in the headset).
+    static constexpr uint32_t ring_size = 6;
+    static uint32_t ring() { return x4vr::multiview::active() ? ring_size : 3; }
     std::array<std::unique_ptr<x4vr::EyeTargets>, ring_size> targets;
     std::array<uint32_t, 2> current{}; // ring slot holding each eye's latest image
     std::array<std::array<bool, ring_size>, 2> filled{}; // slot written at least once
@@ -744,8 +768,8 @@ void presenter_initialize(const Device& d, uint32_t family) {
     }
     p.eye_extent = {uint32_t(std::ceil(p.extent.width*p.span_x/tan_x)), uint32_t(std::ceil(p.extent.height*p.span_y/tan_y))};
     p.offset = {int32_t(p.eye_extent.width-p.extent.width)/2, int32_t(p.eye_extent.height-p.extent.height)/2, 0};
-    // ponytail: EyeTargets also allocates an unused depth image per eye; fine for 3 slots
-    for (auto& set : p.targets) set = x4vr::EyeTargets::create({d.device, d.physical, d.gdpa, memory, image_properties}, p.eye_extent, p.format);
+    for (uint32_t slot = 0; slot < Presenter::ring(); ++slot)
+        p.targets[slot] = x4vr::EyeTargets::create({d.device, d.physical, d.gdpa, memory, image_properties}, p.eye_extent, p.format, VK_FORMAT_UNDEFINED);
     p.filled = {}; p.current = {}; p.held = {}; ++p.generation;
     for (auto& eye : p.written) for (auto& fence : eye) if (!fence) {
         VkFenceCreateInfo signalled{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; signalled.flags = VK_FENCE_CREATE_SIGNALED_BIT;
@@ -830,13 +854,13 @@ VkSemaphore presenter_copy(const Device& d, VkQueue queue, const VkPresentInfoKH
         std::lock_guard lock(v.mutex);
         viewed = v.binds != p.view_binds; p.view_binds = v.binds; view = v.view;
     }
-    const bool turn = viewed && (settings.turn_comp == 2 || (settings.turn_comp == 1 && walking));
+    const bool turn = viewed && !settings.multiview && (settings.turn_comp == 2 || (settings.turn_comp == 1 && walking));
     if (!update_theater(p, settings, posed, flat)) return VK_NULL_HANDLE; // skip frame
     if (!settings.stereo || p.theater) eye = 0;
     p.last_eye = eye;
     if (p.probe_count && x4vr::take_request("frames.request")) probe_write(d, p);
     p.async_frame = settings.async_submit && settings.pace && d.vr_queue && d.vr_family == family;
-    constexpr auto ring = Presenter::ring_size;
+    const auto ring = Presenter::ring();
     std::array<uint32_t, 2> slot_of{UINT32_MAX, UINT32_MAX}; // ring image each written eye goes to
     for (uint32_t target = 0; target < 2; ++target) {
         if (settings.stereo && target != eye) continue; // mono mode fills both eyes
@@ -1380,7 +1404,8 @@ void compositor_loop(Device d) {
             }
             // Shared pose: one eye on its older image breaks the pair (2026-10-08, X4 below 90 fps: 38% of
             // the pairs). The other eye steps back too if its older image has that pose.
-            if (eyes == 2 && s.stereo && s.shared_pose && use_newest[0] != use_newest[1]) {
+            // Multiview: both images come from one X4 frame, so they always step back together.
+            if (eyes == 2 && ((s.stereo && s.shared_pose) || s.multiview) && use_newest[0] != use_newest[1]) {
                 const uint32_t other = use_newest[0] ? 0 : 1;
                 if (fallback[other] && !std::memcmp(&fallback_poses[other], &fallback_poses[1-other], sizeof(x4vr::Matrix))) use_newest[other] = false;
             }
@@ -1553,7 +1578,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice device, cons
         std::lock_guard lock(p.mutex);
         if (p.ready && (ci->imageExtent.width != p.extent.width || ci->imageExtent.height != p.extent.height || ci->imageFormat != p.format)) {
             // ponytail: old targets are retired (leaked) per resize; fine for occasional resolution changes
-            for (auto& set : p.targets) p.retired.push_back(std::move(set));
+            for (auto& set : p.targets) if (set) p.retired.push_back(std::move(set));
             p.dump_buffer = VK_NULL_HANDLE; p.dump_memory = VK_NULL_HANDLE;
             p.ready = false;
             OutputDebugStringA("X4VR presenter: swapchain size changed; eye targets will be rebuilt\n");

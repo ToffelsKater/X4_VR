@@ -19,6 +19,7 @@ std::vector<std::string> events;
 void expect(bool ok, const std::string& what) { if (!ok) { ++failures; std::printf("FAILED: %s\n", what.c_str()); } }
 constexpr uint32_t entries = 53306; // X4's table size
 using Pixels = std::vector<uint32_t>; // width*height per layer
+constexpr uint32_t screen = 48;        // a part of the scene, shown flat in the top left corner
 
 VKAPI_ATTR VkBool32 VKAPI_CALL complain(VkDebugUtilsMessageSeverityFlagBitsEXT, VkDebugUtilsMessageTypeFlagsEXT, const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
     if (++validation_errors <= 10) std::printf("validation: %s\n", data->pMessage);
@@ -151,7 +152,7 @@ private:
         if (!supported) throw NoGpu("the graphics queue cannot present");
         VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
         info.surface = surface_; info.minImageCount = 3; info.imageFormat = VK_FORMAT_B8G8R8A8_UNORM; info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-        info.imageExtent = {width, height}; info.imageArrayLayers = 1; info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        info.imageExtent = {width, height}; info.imageArrayLayers = 1; info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR; info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
         check(call<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR")(device_, &info, nullptr, &swapchain_), "swapchain");
         cleanup_.push_back([this] { call<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR")(device_, swapchain_, nullptr); });
@@ -223,7 +224,7 @@ private:
         VkFramebuffer result{}; make<PFN_vkCreateFramebuffer>("vkCreateFramebuffer", "vkDestroyFramebuffer", info, result);
         return result;
     }
-    VkPipeline pipeline(const Words& vertex_code, const Words& fragment_code, VkRenderPass pass, VkPrimitiveTopology topology, bool depth) {
+    VkPipeline pipeline(const Words& vertex_code, const Words& fragment_code, VkRenderPass pass, VkPrimitiveTopology topology, bool depth, uint32_t top = 0) {
         VkPipelineShaderStageCreateInfo stages[2]{};
         for (int i = 0; i < 2; ++i) {
             const auto& code = i ? fragment_code : vertex_code;
@@ -233,7 +234,7 @@ private:
         }
         VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO}; assembly.topology = topology;
-        const VkViewport port{0, 0, float(width), float(height), 0, 1}; const VkRect2D scissor{{0, 0}, {width, height}};
+        const VkViewport port{0, 0, float(width), float(height), 0, 1}; const VkRect2D scissor{{0, int32_t(top)}, {width, height-top}};
         VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
         viewport.viewportCount = viewport.scissorCount = 1; viewport.pViewports = &port; viewport.pScissors = &scissor;
         VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO}; raster.lineWidth = 1;
@@ -259,6 +260,7 @@ private:
         upload_ = target(VK_FORMAT_R8G8B8A8_UNORM, 8, 8, color | sampled | to);
         shadow_ = target(VK_FORMAT_D16_UNORM, 64, 64, depth | sampled);
         cube_ = target(rgba16, 64, 64, color | sampled | to, 6);
+        screen_ = target(rgba16, screen, screen, color | sampled | from | to); // like X4's comm picture
         void* data{};
         staging_ = buffer(8*8*4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, data); std::memset(data, 255, 8*8*4);
         uniforms_ = buffer(1024, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, uniform_data_);
@@ -309,6 +311,8 @@ private:
         for (const auto image : swap_) post_frames_.push_back(framebuffer(post_pass_, {view(image, VK_FORMAT_B8G8R8A8_UNORM), scene_.view}, width, height));
         scene_pipeline_ = pipeline(vertex_with_camera, scene_fragment, scene_pass_, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, true);
         post_pipeline_ = pipeline(post_vertex, post_fragment, post_pass_, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false);
+        // Like X4's HUD: a perspective camera in a pass without depth. Lower half only, the rest shows the pass above.
+        hud_pipeline_ = pipeline(vertex_with_camera, scene_fragment, post_pass_, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, height/2);
 
         VkCommandPoolCreateInfo commands{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}; commands.queueFamilyIndex = family_; commands.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         VkCommandPool command_pool{}; make<PFN_vkCreateCommandPool>("vkCreateCommandPool", "vkDestroyCommandPool", commands, command_pool);
@@ -370,13 +374,22 @@ private:
         move(cube_.image, cube_.format, nothing, sink, 6); // a cube face stays single-layer
         copy.dstSubresource.baseArrayLayer = 2; copy.extent = {64, 64, 1};
         copy_image(command_, scene_.image, source, cube_.image, sink, 1, &copy);
+        move(screen_.image, screen_.format, nothing, sink);
+        copy.dstSubresource.baseArrayLayer = 0; copy.srcOffset = {int32_t(width-screen)/2, int32_t(height-screen)/2, 0}; copy.extent = {screen, screen, 1};
+        copy_image(command_, scene_.image, source, screen_.image, sink, 1, &copy);
+        move(screen_.image, screen_.format, sink, source);
         move(scene_.image, scene_.format, source, readable);
 
         move(swap_[index], VK_FORMAT_B8G8R8A8_UNORM, nothing, drawn);
         begin(post_pass_, post_frames_[index], width, height, {black, black});
         draw(post_pipeline_, 3);
+        draw(hud_pipeline_, 4);
         end();
-        move(swap_[index], VK_FORMAT_B8G8R8A8_UNORM, drawn, source);
+        move(swap_[index], VK_FORMAT_B8G8R8A8_UNORM, drawn, sink);
+        VkImageBlit shown{}; shown.srcSubresource = shown.dstSubresource = first; // the screen picture to the top left corner
+        shown.srcOffsets[1] = shown.dstOffsets[1] = {int32_t(screen), int32_t(screen), 1};
+        call<PFN_vkCmdBlitImage>("vkCmdBlitImage")(command_, screen_.image, source, swap_[index], sink, 1, &shown, VK_FILTER_NEAREST);
+        move(swap_[index], VK_FORMAT_B8G8R8A8_UNORM, sink, source);
         VkBufferImageCopy all{}; all.imageSubresource = first; all.imageSubresource.layerCount = hooked_ ? 2 : 1; all.imageExtent = {width, height, 1};
         call<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(command_, swap_[index], source, readback_, 1, &all);
         move(swap_[index], VK_FORMAT_B8G8R8A8_UNORM, source, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -387,19 +400,20 @@ private:
     VkInstance instance_{}; VkDebugUtilsMessengerEXT messenger_{}; VkPhysicalDevice physical_{}; VkDevice device_{}; VkQueue queue_{};
     uint32_t family_{}; VkPhysicalDeviceMemoryProperties memory_{};
     HWND window_{}; VkSurfaceKHR surface_{}; VkSwapchainKHR swapchain_{}; std::vector<VkImage> swap_;
-    Target scene_, depth_, copy_, cleared_, upload_, shadow_, cube_;
+    Target scene_, depth_, copy_, cleared_, upload_, shadow_, cube_, screen_;
     VkBuffer staging_{}, uniforms_{}, readback_{}; void *uniform_data_{}, *readback_data_{};
     VkPipelineLayout layout_{}; std::array<VkDescriptorSet, 4> sets_{};
     VkRenderPass shadow_pass_{}, scene_pass_{}, post_pass_{}; VkFramebuffer shadow_frame_{}, scene_frame_{}; std::vector<VkFramebuffer> post_frames_;
-    VkPipeline scene_pipeline_{}, post_pipeline_{};
+    VkPipeline scene_pipeline_{}, post_pipeline_{}, hud_pipeline_{};
     VkCommandBuffer command_{}; VkSemaphore acquired_{}, rendered_{};
     std::vector<std::function<void()>> cleanup_;
 };
 
 // Pixels that differ by more than one step of 255 in any channel.
-size_t difference(const Pixels& a, size_t layer_a, const Pixels& b, size_t layer_b) {
+size_t difference(const Pixels& a, size_t layer_a, const Pixels& b, size_t layer_b, bool corner = true) {
     size_t different = 0;
     for (size_t i = 0; i < width*height; ++i) {
+        if (!corner && i % width < screen && i / width < screen) continue;
         const uint32_t p = a[layer_a*width*height+i], q = b[layer_b*width*height+i];
         bool far_apart = false;
         for (int k = 0; k < 32; k += 8) far_apart |= std::abs(int(p >> k & 255)-int(q >> k & 255)) > 1;
@@ -424,9 +438,9 @@ void tests() {
         for (int i = 0; i < 4; ++i) plain = renderer.frame(projection*quad, quad);
     }
     expect(!validation_errors, "the test renderer itself is invalid");
-    const uint32_t center = plain[(height/2)*width+width/2];
+    const uint32_t center = plain[(height/2-1)*width+width/2]; // just above the HUD
     expect((center & 255) > 180 && (center & 255) < 200 && (center >> 8 & 0xffff), "the plain picture is wrong: "+std::to_string(center)); // blue: 1/2 uploaded + 1/4 cleared
-    size_t equal_error = 0, stereo_error[2]{}, apart = 0;
+    size_t equal_error = 0, stereo_error[2]{}, apart = 0, screen_apart = 0, screen_moved = 0, screen_content = 0;
     {
         Renderer renderer(std::array<float, 2>{0, 0});
         for (int i = 0; i < 4; ++i) { // every swapchain image
@@ -442,11 +456,19 @@ void tests() {
         for (int i = 0; i < 4; ++i) {
             const auto both = renderer.frame(projection*quad, quad);
             apart = difference(both, 0, both, 1);
-            for (size_t e = 0; e < 2; ++e) stereo_error[e] = std::max(stereo_error[e], difference(both, e, moved[e], 0));
+            for (size_t e = 0; e < 2; ++e) stereo_error[e] = std::max(stereo_error[e], difference(both, e, moved[e], 0, false));
+            for (size_t y = 0; y < screen; ++y) for (size_t x = 0; x < screen; ++x) {
+                const auto p = y*width+x;
+                screen_apart += both[p] != both[width*height+p];
+                screen_moved += both[p] != moved[0][p];
+                screen_content += moved[0][p] != moved[1][p];
+            }
         }
     }
     std::printf("identical eyes: %zu px differ; stereo: eyes %zu px apart, %zu and %zu px from a moved camera\n", equal_error, apart, stereo_error[0], stereo_error[1]);
     expect(apart > 1000, "both eyes see the same picture");
+    std::printf("screen picture: %zu px differ between the eyes, %zu from the left eye's camera (%zu would show depth)\n", screen_apart, screen_moved, screen_content);
+    expect(screen_content > 100 && !screen_apart && !screen_moved, "a picture copied out of part of the scene is not flat");
     // Interpolated positions round differently, which flips fract() at a few color edges.
     for (size_t e = 0; e < 2; ++e) expect(stereo_error[e] <= 60, "eye "+std::to_string(e)+" differs from a moved camera in "+std::to_string(stereo_error[e])+" pixels");
     expect(logged("\"broken_framebuffers\":0") && logged("\"refused_modules\":0") && !logged("framebuffer_single"), "the hooks report a problem");

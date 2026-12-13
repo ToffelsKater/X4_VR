@@ -10,6 +10,7 @@
 #include <shared_mutex>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace x4vr::multiview {
@@ -42,10 +43,9 @@ Options options;
 std::atomic_bool running{};
 thread_local int bypassed = 0;
 
-struct Image { VkDeviceMemory memory{}; bool swapchain{}; VkMemoryRequirements plain{}; }; // an image the layer gave a second layer; plain: what it needs without
+struct Image { VkDeviceMemory memory{}; bool swapchain{}; VkMemoryRequirements plain{}; VkExtent3D extent{}; }; // an image the layer gave a second layer; plain: what it needs without
 struct Twins { VkImageView right{}, both{}; };                // of X4's view: layer 1, and both layers
-struct Pass { bool stereo{}, shift{}; };
-struct Module { std::shared_ptr<const std::vector<uint32_t>> words; VkShaderModule patched[2]{}; bool tried[2]{}; }; // [shift]
+struct Module { std::shared_ptr<const std::vector<uint32_t>> words; VkShaderModule patched{}; bool tried{}; };
 struct Table { uint32_t half{}; uint32_t bindings{}; };       // a bindless set: bit mask of its table bindings
 struct Slot { VkImage real{}, ours{}; VkCommandBuffer command{}; VkFence fence{}; VkSemaphore done{}; bool compare{}; };
 struct Binding { VkPipelineBindPoint point{}; VkPipelineLayout layout{}; uint32_t first{}; std::vector<VkDescriptorSet> sets; std::vector<uint32_t> offsets; };
@@ -61,7 +61,7 @@ struct Swapchain { std::vector<Slot> slots; VkExtent2D extent{}; VkCommandPool p
 std::shared_mutex mutex;
 std::unordered_map<VkImage, Image> images;
 std::unordered_map<VkImageView, Twins> views;
-std::unordered_map<VkRenderPass, Pass> passes;
+std::unordered_set<VkRenderPass> passes; // drawn for both eyes
 std::unordered_map<VkShaderModule, Module> modules;
 std::unordered_map<VkDescriptorSetLayout, Table> layouts;
 std::unordered_map<VkDescriptorSet, Table> tables;
@@ -99,7 +99,7 @@ VkResult allocate(const VkMemoryRequirements& need, VkMemoryPropertyFlags flags,
 // its texture loader sizes the upload buffer by it (9.00, 0x1031943), so a smaller number crashes it.
 // ponytail: X4's own reservation for the plain image stays unused, about 600 MiB at 3840x2160
 VkResult create_doubled(const VkImageCreateInfo& info, bool swapchain, VkImage* out) {
-    Image image{VK_NULL_HANDLE, swapchain};
+    Image image{VK_NULL_HANDLE, swapchain, {}, info.extent};
     if (!swapchain) {
         VkImage plain{};
         if (const auto r = next.CreateImage(next.device, &info, nullptr, &plain); r != VK_SUCCESS) return r;
@@ -201,14 +201,13 @@ VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice d, VkImageView view, const 
 // X4's swapchain images are stood in for by ours, which cannot have the present layout.
 VkImageLayout layout_of(VkImageLayout layout) { return layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : layout; }
 VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass(VkDevice d, const VkRenderPassCreateInfo* info, const VkAllocationCallbacks* a, VkRenderPass* out) {
-    Pass pass;
+    bool stereo = false;
     for (uint32_t i = 0; i < info->subpassCount; ++i) {
         const auto& s = info->pSubpasses[i];
-        for (uint32_t k = 0; k < s.colorAttachmentCount; ++k) pass.stereo |= s.pColorAttachments[k].attachment != VK_ATTACHMENT_UNUSED;
-        pass.shift |= s.pDepthStencilAttachment && s.pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED;
+        for (uint32_t k = 0; k < s.colorAttachmentCount; ++k) stereo |= s.pColorAttachments[k].attachment != VK_ATTACHMENT_UNUSED;
     }
-    for (auto* n = static_cast<const VkBaseInStructure*>(info->pNext); n; n = n->pNext) pass.stereo &= n->sType != VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
-    if (!mine() || !pass.stereo) { if (mine()) ++single_passes; return next.CreateRenderPass(d, info, a, out); } // shadow maps
+    for (auto* n = static_cast<const VkBaseInStructure*>(info->pNext); n; n = n->pNext) stereo &= n->sType != VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
+    if (!mine() || !stereo) { if (mine()) ++single_passes; return next.CreateRenderPass(d, info, a, out); } // shadow maps
     auto own = *info;
     std::vector<VkAttachmentDescription> attachments(info->pAttachments, info->pAttachments+info->attachmentCount);
     for (auto& t : attachments) { t.initialLayout = layout_of(t.initialLayout); t.finalLayout = layout_of(t.finalLayout); }
@@ -227,7 +226,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass(VkDevice d, const VkRenderPassCr
     if (result != VK_SUCCESS) return result;
     ++stereo_passes;
     std::unique_lock lock(mutex);
-    passes[*out] = pass;
+    passes.insert(*out);
     return result;
 }
 VKAPI_ATTR void VKAPI_CALL DestroyRenderPass(VkDevice d, VkRenderPass pass, const VkAllocationCallbacks* a) {
@@ -235,7 +234,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyRenderPass(VkDevice d, VkRenderPass pass, cons
     next.DestroyRenderPass(d, pass, a);
 }
 VKAPI_ATTR VkResult VKAPI_CALL CreateFramebuffer(VkDevice d, const VkFramebufferCreateInfo* info, const VkAllocationCallbacks* a, VkFramebuffer* out) {
-    if ((info->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) || !find(passes, info->renderPass).stereo) return next.CreateFramebuffer(d, info, a, out);
+    if ((info->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) || !known(passes, info->renderPass)) return next.CreateFramebuffer(d, info, a, out);
     std::vector<VkImageView> both(info->attachmentCount);
     bool complete = true;
     for (uint32_t i = 0; i < info->attachmentCount; ++i) {
@@ -300,7 +299,7 @@ VKAPI_ATTR void VKAPI_CALL CmdSetDepthBias(VkCommandBuffer c, float constant, fl
 }
 VKAPI_ATTR void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer c, const VkRenderPassBeginInfo* info, VkSubpassContents contents) {
     next.CmdBeginRenderPass(c, info, contents);
-    if (!find(passes, info->renderPass).stereo) return;
+    if (!known(passes, info->renderPass)) return;
     const auto& s = state_of(c);
     for (uint32_t i = 0; i < 2; ++i) if (s.pipelines[i]) next.CmdBindPipeline(c, VkPipelineBindPoint(i), s.pipelines[i]);
     for (const auto& b : s.sets)
@@ -323,16 +322,18 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateShaderModule(VkDevice d, const VkShaderModu
 VKAPI_ATTR void VKAPI_CALL DestroyShaderModule(VkDevice d, VkShaderModule handle, const VkAllocationCallbacks* a) {
     const auto module = find(modules, handle);
     { std::unique_lock lock(mutex); modules.erase(handle); }
-    for (const auto patched : module.patched) if (patched) next.DestroyShaderModule(d, patched, nullptr);
+    if (module.patched) next.DestroyShaderModule(d, module.patched, nullptr);
     next.DestroyShaderModule(d, handle, a);
 }
 // The module to use in a two-view pass: patched on first use, or X4's own if it needs no change.
-VkShaderModule stereo_module(VkShaderModule handle, bool shift) {
+VkShaderModule stereo_module(VkShaderModule handle) {
     const auto module = find(modules, handle);
     if (!module.words) return handle;
-    if (module.tried[shift]) return module.patched[shift] ? module.patched[shift] : handle;
+    if (module.tried) return module.patched ? module.patched : handle;
     SpirvPatchOptions patch;
-    patch.shift = shift; patch.eye_x[0] = options.eye_x[0]; patch.eye_x[1] = options.eye_x[1];
+    // Every pass, also those without depth: X4 draws the cockpit HUD there, with cameras that follow the
+    // head in metres. The shift itself leaves 2D drawing alone, whose matrices are not perspective ones.
+    patch.eye_x[0] = options.eye_x[0]; patch.eye_x[1] = options.eye_x[1];
     patch.bindless_half = table_half;
     const auto result = patch_spirv(*module.words, patch);
     VkShaderModule patched{};
@@ -348,12 +349,12 @@ VkShaderModule stereo_module(VkShaderModule handle, bool shift) {
     }
     std::unique_lock lock(mutex);
     const auto found = modules.find(handle);
-    if (found == modules.end() || found->second.tried[shift]) { // another thread was faster
+    if (found == modules.end() || found->second.tried) { // another thread was faster
         if (patched) next.DestroyShaderModule(next.device, patched, nullptr);
-        return found != modules.end() && found->second.patched[shift] ? found->second.patched[shift] : handle;
+        return found != modules.end() && found->second.patched ? found->second.patched : handle;
     }
-    found->second.tried[shift] = true;
-    found->second.patched[shift] = patched;
+    found->second.tried = true;
+    found->second.patched = patched;
     return patched ? patched : handle;
 }
 VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d, VkPipelineCache cache, uint32_t count,
@@ -361,10 +362,9 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice d, VkPipelineCac
     std::vector<VkGraphicsPipelineCreateInfo> own(infos, infos+count);
     std::vector<std::vector<VkPipelineShaderStageCreateInfo>> stages(count);
     for (uint32_t i = 0; i < count; ++i) {
-        const auto pass = find(passes, own[i].renderPass);
-        if (!pass.stereo) continue;
+        if (!known(passes, own[i].renderPass)) continue;
         stages[i].assign(own[i].pStages, own[i].pStages+own[i].stageCount);
-        for (auto& s : stages[i]) s.module = stereo_module(s.module, pass.shift);
+        for (auto& s : stages[i]) s.module = stereo_module(s.module);
         own[i].pStages = stages[i].data();
     }
     return next.CreateGraphicsPipelines(d, cache, count, own.data(), a, out);
@@ -454,16 +454,24 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer c, VkPipelineStage
     }
     next.CmdPipelineBarrier(c, from, to, flags, m, memory, b, buffers, n, own.empty() ? list : own.data());
 }
-// Copies between two doubled images copy both layers. A single-layer source goes to both layers,
-// a single-layer target (cube faces) gets the left eye.
+// Copies of a whole doubled image into another copy both layers. A part of one is a picture shown on a
+// screen in the game (the comm picture, 768x512 out of the main picture), so it stays flat: the left eye
+// goes to both layers, like a single-layer source. A single-layer target (cube faces) gets the left eye.
+VkExtent3D source_size(const VkImageCopy& r) { return r.extent; }
+VkExtent3D source_size(const VkImageResolve& r) { return r.extent; }
+VkExtent3D source_size(const VkImageBlit& r) {
+    return {uint32_t(std::abs(r.srcOffsets[1].x-r.srcOffsets[0].x)), uint32_t(std::abs(r.srcOffsets[1].y-r.srcOffsets[0].y)), 1};
+}
 template<class Region> std::vector<Region> both_layers(VkImage from, VkImage to, uint32_t count, const Region* regions) {
     if (!known(images, to)) return {};
-    const bool both = known(images, from);
+    const auto source = find(images, from);
     std::vector<Region> own(regions, regions+count);
     for (uint32_t i = 0; i < count; ++i) {
         if (!first_layer(own[i].dstSubresource) || !first_layer(own[i].srcSubresource)) continue;
         ++wide_transfers;
-        if (both) own[i].srcSubresource.layerCount = own[i].dstSubresource.layerCount = 2;
+        const auto size = source_size(own[i]);
+        if (source.memory && size.width == source.extent.width && size.height == source.extent.height)
+            own[i].srcSubresource.layerCount = own[i].dstSubresource.layerCount = 2;
         else { auto right = own[i]; right.dstSubresource.baseArrayLayer = 1; own.push_back(right); }
     }
     return own;
@@ -689,7 +697,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice d, const VkAllocationCallbacks
     if (d == next.device && running.exchange(false)) {
         counters();
         for (auto& [handle, chain] : swapchains) destroy_swapchain(chain);
-        for (auto& [handle, module] : modules) for (const auto patched : module.patched) if (patched) next.DestroyShaderModule(d, patched, nullptr);
+        for (auto& [handle, module] : modules) if (module.patched) next.DestroyShaderModule(d, module.patched, nullptr);
         swapchains.clear(); modules.clear(); images.clear(); views.clear(); passes.clear(); layouts.clear(); tables.clear(); families.clear();
     }
     next.DestroyDevice(d, a);

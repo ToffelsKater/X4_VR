@@ -8,7 +8,9 @@ Plan of 2026-12-04, high priority (issue #16). It replaces the comm-camera exper
 - Stage 0 is done: recorded in X4 without a headset, report in `docs/MULTIVIEW_FRAME_MAP.md`.
 - Stage 2: X4 runs with the hooks and both eyes are identical (gate B). The validation layer reports only
   X4's own errors (gate A; the last fix was checked at the main menu only). Cost: 1.86x
-  the GPU time of one eye (gate C). Stage 2 is done; next is stage 3.
+  the GPU time of one eye (gate C). Stage 2 is done.
+- Stage 3: X4 runs with the headset's eye distance and the right eye matches X4's own camera. Open: the
+  headset check, and the HUD (no depth yet).
 
 ## Measured 2026-12-12 from the captures of September (before the 2026-12-03 hotfix)
 
@@ -221,7 +223,8 @@ measurements. Do not open their source, and do not copy their wording or shader 
 **Variants**, chosen per pipeline from its render pass class:
 - `original`: single-view passes.
 - `full` (steps 1-4): World modules in per-eye passes with depth.
-- `noshift` (steps 1, 3, 4): per-eye passes without depth, all-LDR passes and UI.
+- ~~`noshift` (steps 1, 3, 4): per-eye passes without depth, all-LDR passes and UI.~~ Dropped in stage 3: it
+  flattened the cockpit HUD.
 
 ### Layer hooks: new `src/multiview.cpp`, called from `src/observe_layer.cpp`
 
@@ -268,7 +271,7 @@ backup made.
 
 ### HUD, cursor, menus
 
-- **HUD and UI:** the same pixels in both eyes, so they appear at infinity. `hud_fixed` stays.
+- **HUD and UI:** the cockpit HUD has real depth (stage 3 notes); only 2D drawing is the same in both eyes. `hud_fixed` stays.
 - **Cursor:** the overlay moves to a large distance in `stereo=2`, so it fuses with the UI.
 - **Full-screen menus and F2/F3:** the theater path is unchanged and gets layer 0.
 
@@ -414,6 +417,62 @@ then once more with `-Validation <directory of the Khronos layer>` (slow) for ga
 
 ### Stage 3: per-eye stereo (M)
 
+**Written 2026-12-12:**
+- The layer reads the eye distance from the headset when X4 creates its device, times `ipd_scale`, and
+  logs it (`multiview_eyes`). OpenXR knows it only after the first present, so there it assumes 63 mm.
+- X4 gets the pose of the left eye (first the point between the eyes, see below), added at use like the eye offsets of AFR, so pose and
+  image are matched the same way. The part of the eye positions that both eyes share goes there too.
+- The mode is fixed when X4 creates its device (`fix_multiview`): editing stereo.txt later cannot mix the
+  two modes, and `stereo=2` on a GPU without multiview means AFR.
+- Turn compensation is off, and both images of a frame step back together if one is late.
+- **Gate changed:** `tools/multiview_check.py` compares the right eye with X4's own camera moved by the
+  eye distance, in one paused X4. That is stricter than a comparison with AFR, which needs a second run
+  in which the scene has moved on.
+
+**X4 run (2026-12-12), paused cockpit near a station, Aero, 68.3 mm:** cockpit, hull, station, planet, stars,
+light and shadows of the right eye match X4's own moved camera: 23.5 grey levels between the eyes, 0.9
+against X4's camera. What differs:
+- The HUD: both eyes got the same picture, so it sat at infinity, behind the console it floats over. User in
+  the headset: depth of the scene good, HUD unusable. Fixed, see below.
+- A nebula patch seen through the side window and shiny hull parts, up to 14 grey levels. Probably
+  reflections, which use the point between the eyes; not proven.
+
+**The HUD has real depth (plan error, item 11 and `noshift`).** X4 draws the cockpit HUD with perspective
+cameras that stand in the cockpit and follow the head in metres (read from the running game), but in passes
+without depth. The `noshift` variant for those passes is gone: every pass gets the shift, and the matrix test
+keeps 2D drawing in place. In the stage 0 recording this reaches seven more vertex shaders: six UI ones, and
+one that draws smoke volumes into an R16F target, which were wrong before too.
+**Second X4 run, same cockpit:** crosshair, radar, message panel, "Game paused" and target markers match X4's own
+camera. One-sided difference of the tiles around the HUD at most 1.2 grey levels (36.8 before). The nebula patch, shiny
+hull parts and the cannon barrels still differ a little.
+User in the headset: "Ship hud is good". Map and menus not judged yet.
+
+**Too few new images in the headset (found 2026-12-12 in `pair_stats.txt`, fixed, not run in X4 yet).** X4 ran
+at 65 to 72 fps on the GPU limit, but of 180 submissions in 2 s about 132 repeated the last image: about 25
+new images per second. Each eye had a ring of 3 images. With AFR an eye gets every second X4 frame; with
+multiview both eyes get every frame, so a finished image was overwritten before the headset's next tick. A
+small simulation shows the same (3 images: nearly none, 6 images: every X4 frame, with up to 3 frames in
+flight). Native stereo now uses 6 images per eye. The eye images no longer carry an unused depth image, so
+that takes the same memory as before, and AFR takes half.
+Check after the next run: `stale_L` in `pair_stats.txt` near 180 minus twice X4's frame rate.
+
+**Third X4 run (2026-12-13), flying, map, menus, a comm call.** User: "very fluid". In stereo flight the
+median eye got 90 new images per second, one per headset frame (worst tenth: 65); before the ring fix 25.
+Map and menus sat to the right of the mouse: the theater screen shows eye 0, which the shaders had moved half
+an eye distance to the left. **Changed (not run in X4 yet):** the left eye is now X4's own camera (eye
+positions 0 and d, X4 gets the left eye's pose), so eye 0 is the plain picture: theater, menus, mouse and the
+copies into cube faces need no special case. Cost: reflections (`V_cameraposition`) are now exact in the left
+eye and one full eye distance off in the right one, instead of half in each.
+The comm picture had depth in the headset, "like a 3D movie". **Changed:** a copy of part of a doubled image
+(the comm picture, 768x512 out of the main picture; the 512x512 copies) puts the left eye into both layers, so
+it is flat like a screen; whole-image copies keep both eyes. GPU test: the copied corner picture.
+
+**Fourth X4 run (2026-12-13):** user: map, menus, mouse, comm call and flight "Looks 👍". `multiview_check.py`
+in flight (not paused): right eye against X4's camera 3.3, eyes apart 41.3, noise 1.7: OK. 0 refused modules.
+
+Run: SteamVR on, FreeTrack path set to `build-next`, then
+`scripts/observe.ps1 -Target Game -OpenVRBootstrap -CrashWatch -Multiview -BuildDirectory build-next -GameArgs "-skipintro -nocputhrottle"`.
+
 - **Build:** d0 and d1 from the headset, as above.
 - **Gate (headset off, synthetic pose):** compare `stereo=2` eye e with AFR eye e at the same
   pose. AFR is the reference renderer.
@@ -460,7 +519,7 @@ default only if it is better on the 3090 with the Aero and on an 8 GB tester car
 - **Upscalers and screen-space effects:** FSR1/FSR3 compute doubling; SSAO and SSR.
 - **Per-eye off-axis projection with a wider X4 field:** removes the black band and uses more
   pixels per eye. It needs UI field scaling and pick fixes.
-- **A HUD depth plane,** if infinity feels wrong in the headset.
+- **A depth plane for 2D drawing** (menus, target markers), if infinity feels wrong in the headset.
 - **Linux:** port `src/multiview.cpp` and `src/spirv_patch.*` into `src/linux/observe_layer.cpp`.
 - **AFR cleanup:** retire the AFR eye-at-use path if `stereo=2` wins.
 

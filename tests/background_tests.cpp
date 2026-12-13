@@ -36,6 +36,14 @@ int main() try {
     check(eventually([&] { return read(root/"out.txt") == "a\nb\nc\n"; }), "writes in order, first one replaces");
     x4vr::write_file_later(root/"out.txt", "d\n", false);
     check(eventually([&] { return read(root/"out.txt") == "d\n"; }), "replace after appends");
+    std::ofstream(root/"stereo.txt") << "stereo=2\n";
+    check(eventually([] { return x4vr::stereo_settings().multiview; }) && !x4vr::stereo_settings().stereo, "stereo=2 asks for both eyes per frame");
+    x4vr::fix_multiview(false);
+    check(x4vr::stereo_settings().stereo && !x4vr::stereo_settings().multiview, "without multiview stereo=2 means alternate eyes");
+    x4vr::fix_multiview(true);
+    std::ofstream(root/"stereo.txt") << "stereo=1\ndelay=5\n";
+    check(eventually([] { return x4vr::stereo_settings().delay == 5; }), "settings reloaded again");
+    check(x4vr::stereo_settings().multiview && !x4vr::stereo_settings().stereo, "the mode stays until X4 restarts");
     std::error_code ignored; fs::remove_all(root, ignored);
     std::cout << "background tests passed\n";
     return 0;

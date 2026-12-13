@@ -26,6 +26,7 @@ struct EyeTarget {
 // Construction is transactional: all partial allocations unwind on failure.
 class EyeTargets {
 public:
+    // VK_FORMAT_UNDEFINED as depth format: color images only.
     static std::unique_ptr<EyeTargets> create(const EyeTargetContext& context,
         VkExtent2D extent, VkFormat color_format, VkFormat depth_format = VK_FORMAT_D32_SFLOAT);
     ~EyeTargets();

@@ -99,6 +99,10 @@ int main() {
             require(targets->extent().width == 3292);
         }
         const int operations = step;
+        {
+            auto targets = x4vr::EyeTargets::create(context, {3292,2820}, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_UNDEFINED);
+            require(images.size() == 2 && allocations.size() == 2 && !targets->eyes()[0].depth.image);
+        }
         require(operations == 20 && contracts && empty());
         for (int failure = 1; failure <= operations; ++failure) {
             step = 0; fail_at = failure;

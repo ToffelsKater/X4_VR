@@ -31,7 +31,6 @@ void gpu_tests() {
     const float eye[2]{-0.032f, 0.032f};
     x4vr::SpirvPatchOptions options;
     options.eye_x[0] = eye[0]; options.eye_x[1] = eye[1]; options.bindless_half = table_size/2;
-    auto unshifted = options; unshifted.shift = false;
     auto centred = options; centred.eye_x[0] = centred.eye_x[1] = 0;
     const auto patch = [](const Words& words, const x4vr::SpirvPatchOptions& o) {
         auto r = x4vr::patch_spirv(words, o);
@@ -81,9 +80,6 @@ void gpu_tests() {
         const Matrix flat{{0.5f,0,0,0, 0,0.5f,0,0, 0,0,1,0, 0.1f,0,0.5f,1}};
         const auto ui = gpu.draw(moved.words, lit.words, flat, flat);
         expect(coverage_difference(ui, 0, ui, 1) == 0, name+": an orthographic draw moved");
-        const auto off = patch(vertex, unshifted);
-        const auto still = gpu.draw(off.words, lit.words, combined, quad);
-        expect(!off.positions && coverage_difference(still, 0, still, 1) == 0, name+": moved with shift off");
     }
     const auto moved = patch(vertex_with_camera, options).words;
     const auto plain = gpu.draw(moved, lit.words, combined, quad), scaled = gpu.draw(moved, lit.words, combined, quad, 0.5f);
@@ -124,25 +120,20 @@ void corpus_tests(const std::filesystem::path& captures, const std::string& vali
         if (bytes.size() % 4 || !seen.insert(bytes).second) continue; // captures repeat the same modules
         Words words(bytes.size()/4);
         std::memcpy(words.data(), bytes.data(), bytes.size());
-        for (const bool shift : {true, false}) {
-            options.shift = shift;
-            const auto r = x4vr::patch_spirv(words, options);
-            if (!r.refused.empty()) {
-                if (shift) ++refused[r.refused];
-                expect(r.words == words, "a refused module was changed");
-                continue;
-            }
-            if (shift) {
-                world += r.world; unchanged += r.words == words;
-                positions += r.positions; lights += r.lights; directions += r.directions; bindless += r.bindless;
-                if (r.world) expect(r.positions > 0, "a world shader was not shifted: "+entry.path().string());
-                else has_matrix += bytes.find("M_worldviewprojection") != std::string::npos;
-                if (r.world && broken.empty()) broken = r.words;
-            }
-            if (validate && r.words != words && !valid(validator, r.words, scratch)) {
-                ++invalid;
-                expect(false, "spirv-val rejects patched "+entry.path().string());
-            }
+        const auto r = x4vr::patch_spirv(words, options);
+        if (!r.refused.empty()) {
+            ++refused[r.refused];
+            expect(r.words == words, "a refused module was changed");
+            continue;
+        }
+        world += r.world; unchanged += r.words == words;
+        positions += r.positions; lights += r.lights; directions += r.directions; bindless += r.bindless;
+        if (r.world) expect(r.positions > 0, "a world shader was not shifted: "+entry.path().string());
+        else has_matrix += bytes.find("M_worldviewprojection") != std::string::npos;
+        if (r.world && broken.empty()) broken = r.words;
+        if (validate && r.words != words && !valid(validator, r.words, scratch)) {
+            ++invalid;
+            expect(false, "spirv-val rejects patched "+entry.path().string());
         }
     }
     if (validate && !broken.empty()) { // the validator must notice a damaged module
