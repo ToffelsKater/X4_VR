@@ -183,17 +183,27 @@ bool openvr_bootstrap_enabled() {
 // diagnostics (observe.ps1 -Shaders): X4 keeps creating them for minutes into play.
 float environment_number(const wchar_t* name) { wchar_t value[32]{}; return GetEnvironmentVariableW(name, value, 32) ? float(_wtof(value)) : 0.f; }
 bool multiview_wanted() { return environment_number(L"X4VR_MULTIVIEW") != 0 || x4vr::stereo_settings().multiview; }
+float headset_apart(x4vr::RuntimeBootstrap* runtime) { // 0 = not known (OpenXR before its session starts)
+    const auto eyes = runtime->eye_setup().head_from_eye;
+    const float apart = eyes[1].m[0][3]-eyes[0].m[0][3];
+    return apart > 0.04f && apart < 0.09f ? apart : 0.f;
+}
+// The headset's eye distance the shaders were made with (before ipd_scale); 0 = no native stereo.
+std::atomic<float> baked_apart{0};
+x4vr::RuntimeBootstrap* ipd_runtime{}; // for ipd_check
 // Eye positions along camera x in metres, for the shaders of X4's device. The part both eyes share
 // belongs to the head pose (FreeTrack client).
 std::array<float, 2> multiview_eyes(x4vr::RuntimeBootstrap* runtime) {
     float apart = environment_number(L"X4VR_MULTIVIEW_IPD"); // tests without a headset
     const char* source = "environment";
     if (!apart && runtime) {
-        const auto eyes = runtime->eye_setup().head_from_eye;
-        apart = eyes[1].m[0][3]-eyes[0].m[0][3]; source = "headset";
-        // ponytail: OpenXR knows the eyes only after the first present, too late for the shaders;
-        // remember the headset's value for the next start if 63 mm turns out wrong for someone.
+        apart = headset_apart(runtime); source = "headset";
+        // OpenXR knows the eyes only after the first present, too late for the shaders: use the distance
+        // the last start saved (ipd_check), else 63 mm.
+        wchar_t root[4096]{};
+        if (!apart && GetEnvironmentVariableW(L"X4VR_CAPTURE_DIR", root, 4096)) { std::ifstream(std::filesystem::path(root)/"headset_ipd.txt") >> apart; source = "saved"; }
         if (!(apart > 0.04f && apart < 0.09f)) { apart = 0.063f; source = "assumed"; }
+        baked_apart = apart;
         apart *= x4vr::stereo_settings().ipd_scale;
     }
     log([&](auto& s) { s << "{\"event\":\"multiview_eyes\",\"apart\":" << apart << ",\"source\":\"" << source << "\"}"; });
@@ -759,6 +769,7 @@ void presenter_initialize(const Device& d, uint32_t family) {
         if (const auto error = d.runtime->start_session(vulkan); !error.empty()) throw std::runtime_error(error);
     }
     p.eyes = d.runtime->eye_setup();
+    ipd_runtime = d.runtime.get();
     const float tan_y = x4vr::stereo_settings().game_tan_y;
     const float tan_x = tan_y*float(p.extent.width)/float(p.extent.height);
     p.span_x = tan_x; p.span_y = tan_y;
@@ -957,6 +968,17 @@ VkSemaphore presenter_copy(const Device& d, VkQueue queue, const VkPresentInfoKH
     if (p.dump_pending) dump_write(d, p, static_cast<uint32_t>(slot));
     return p.copied[slot];
 }
+// Every ~2 s with native stereo: saves the headset's eye distance for the next start, and logs when it
+// differs from the one the shaders were made with (an IPD wheel turned, or OpenXR's first start). The
+// launcher reads headset_ipd.txt ("now baked", metres) and asks for a restart.
+void ipd_check() {
+    const float baked = baked_apart, now = ipd_runtime && baked ? headset_apart(ipd_runtime) : 0.f;
+    static float saved{};
+    if (!now || std::fabs(now-saved) < 0.0001f) return;
+    saved = now;
+    std::ofstream(capture_root()/"headset_ipd.txt") << now << ' ' << baked << '\n';
+    if (std::fabs(now-baked) > 0.0005f) log([&](auto& s) { s << "{\"event\":\"ipd_changed\",\"headset\":" << now << ",\"shaders\":" << baked << "}"; });
+}
 // Diagnostics, once per submission: every ~2 s one line is appended to pair_stats.txt.
 // stale = an eye submitted again without a new image; late = more than ~1.2 headset frames
 // since the previous submission (90 Hz); fallback = the newest image's copy missed the
@@ -988,6 +1010,7 @@ void pair_stats(const x4vr::StereoSettings& s, std::array<bool, 2> fresh, double
         << ' ' << s.handoff << ' ' << s.release_late << '\n';
     x4vr::write_file_later(capture_root()/"pair_stats.txt", out.str(), true);
     t = {}; start = now; late_seen = late;
+    ipd_check();
 }
 // The padded texture spans [-span, span] tangents symmetrically; crop each eye's asymmetric
 // frustum out of it. Tangent convention: OpenVR top is negative. GetProjectionRaw's top/bottom

@@ -338,8 +338,11 @@ private:
         };
         const auto x = component(0);
         if (options_.nearest > 0) { // w is the distance: nearer than nearest, the offset shrinks with w (a linear map, clipping stays right)
+            // Behind the eye (w <= 0) the offset stays whole: big floor triangles reach behind the camera, and a
+            // negative factor there pulled the near floor the wrong way (2026-12-13, on foot).
             const auto w = value(OpLoad, f, {component(3)});
-            const auto factor = value(OpSelect, f, {above(w, options_.nearest), constant(1.f), value(OpFDiv, f, {w, constant(options_.nearest)})});
+            const auto closer = value(OpSelect, f, {above(w, 0.f), value(OpFDiv, f, {w, constant(options_.nearest)}), constant(1.f)});
+            const auto factor = value(OpSelect, f, {above(w, options_.nearest), constant(1.f), closer});
             offset = value(OpFMul, f, {offset, factor});
         }
         const auto moved = value(OpFSub, f, {value(OpLoad, f, {x}), offset});

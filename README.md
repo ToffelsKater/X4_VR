@@ -269,8 +269,15 @@ next time X4 starts and needs these X4 graphics options, or the right eye shows 
 
 Glow worked in testing; the other options haven't been checked yet. In native stereo,
 anything nearer than half a metre, such as the interaction menu, looks half a metre away
-(`stereo_near`), and the mouse cursor sits at that distance too. Please report how it runs for
-you, together with your GPU and headset.
+(`stereo_near`), and the mouse cursor sits at that distance too. Stutter protection is always on
+in native stereo.
+
+The eye distance is fixed when X4 starts. If you change your headset's IPD while playing, the
+launcher's status says *X4: restart it* until you restart X4. With OpenXR the headset reports its
+eye distance only after X4 starts, so the first start uses 63 mm and the launcher asks for one
+restart; later starts use the saved distance.
+
+Please report how it runs for you, together with your GPU and headset.
 
 ## Updating
 

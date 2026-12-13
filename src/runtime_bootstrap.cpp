@@ -346,6 +346,7 @@ StereoSettings read_settings() {
             for (auto& v : target) in >> v;
         }
     }
+    if (next.multiview) next.async_submit = true; // native stereo always uses stutter protection (the launcher greys it out)
     return next;
 }
 struct Background {

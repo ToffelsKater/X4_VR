@@ -9,6 +9,8 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -405,8 +407,97 @@ std::string url_encode(const std::string& text) {
     }
     return out;
 }
+// One eye dump (BGRA or RGBA, 8 bits) as a JPEG: the raw dump is ~40 MB per eye.
+bool write_jpeg(const fs::path& raw, uint32_t width, uint32_t height, bool rgba, const fs::path& out) {
+    using Microsoft::WRL::ComPtr;
+    const auto data = read_file(raw);
+    const size_t pixels = size_t(width)*height;
+    if (!pixels || data.size() < pixels*4) return false;
+    std::vector<BYTE> bgr(pixels*3);
+    for (size_t i = 0; i < pixels; ++i) {
+        const auto* from = reinterpret_cast<const BYTE*>(data.data())+4*i;
+        bgr[3*i] = from[rgba ? 2 : 0]; bgr[3*i+1] = from[1]; bgr[3*i+2] = from[rgba ? 0 : 2];
+    }
+    ComPtr<IWICImagingFactory> factory; ComPtr<IWICStream> stream; ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame; ComPtr<IPropertyBag2> options;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))
+        || FAILED(factory->CreateStream(&stream)) || FAILED(stream->InitializeFromFilename(out.c_str(), GENERIC_WRITE))
+        || FAILED(factory->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &encoder))
+        || FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) || FAILED(encoder->CreateNewFrame(&frame, &options)))
+        return false;
+    PROPBAG2 quality{}; quality.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
+    VARIANT value; VariantInit(&value); value.vt = VT_R4; value.fltVal = 0.92f;
+    options->Write(1, &quality, &value);
+    WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+    return SUCCEEDED(frame->Initialize(options.Get())) && SUCCEEDED(frame->SetSize(width, height)) && SUCCEEDED(frame->SetPixelFormat(&format))
+        && format == GUID_WICPixelFormat24bppBGR && SUCCEEDED(frame->WritePixels(height, width*3, UINT(bgr.size()), bgr.data()))
+        && SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+}
+HWND x4_window() { // X4's visible top-level window, or null
+    const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return nullptr;
+    PROCESSENTRY32W entry{sizeof(entry)};
+    DWORD id = 0;
+    for (auto ok = Process32FirstW(snapshot, &entry); ok && !id; ok = Process32NextW(snapshot, &entry))
+        if (!_wcsicmp(entry.szExeFile, L"X4.exe")) id = entry.th32ProcessID;
+    CloseHandle(snapshot);
+    struct Search { DWORD id; HWND found; } search{id, nullptr};
+    if (id) EnumWindows([](HWND window, LPARAM data) {
+        auto& s = *reinterpret_cast<Search*>(data);
+        DWORD owner = 0; GetWindowThreadProcessId(window, &owner);
+        if (owner != s.id || !IsWindowVisible(window) || GetWindow(window, GW_OWNER)) return TRUE;
+        s.found = window; return FALSE;
+    }, LPARAM(&search));
+    return search.found;
+}
+// Asks the running VR layer for a picture of each eye (dump.txt, see observe_layer.cpp) and adds them as JPEGs.
+// X4 draws no new frames while it is in the background, and the layer dumps on a new frame: X4 comes to
+// the front until the pictures are written.
+void add_eye_pictures(const fs::path& staging) {
+    std::error_code error;
+    const auto x4 = x4_window();
+    if (x4) SetForegroundWindow(x4);
+    const auto info = app.captures/L"eye-dump.txt", request = app.captures/L"dump.txt";
+    const auto before = fs::last_write_time(info, error);
+    std::ofstream(request) << '\n';
+    for (int i = 0; i < 40 && fs::exists(request, error); ++i) Sleep(100); // the layer polls requests twice a second
+    for (int i = 0; i < 100 && fs::last_write_time(info, error) == before; ++i) Sleep(100); // X4 takes a while to draw again
+    // A request left from an earlier try can make the layer dump twice: read once the files stay unchanged.
+    for (auto seen = fs::last_write_time(info, error); seen != before; ) {
+        Sleep(500);
+        const auto now = fs::last_write_time(info, error);
+        if (now == seen) break;
+        seen = now;
+    }
+    fs::remove(request, error);
+    if (x4) SetForegroundWindow(app.window);
+    uint32_t width{}, height{}, format{};
+    if (fs::last_write_time(info, error) == before || !(std::istringstream(read_file(info)) >> width >> height >> format)) return;
+    const bool rgba = format >= 37 && format <= 43, bgra = format >= 44 && format <= 50; // VK_FORMAT_R8G8B8A8_* / B8G8R8A8_*
+    for (int eye = 0; eye < 2; ++eye) {
+        const auto raw = app.captures/(L"eye-"+std::to_wstring(eye)+L".raw");
+        if (rgba || bgra) write_jpeg(raw, width, height, rgba, staging/(eye ? L"eye-right.jpg" : L"eye-left.jpg"));
+        fs::remove(raw, error);
+    }
+    fs::copy_file(info, staging/L"eye-dump.txt", fs::copy_options::overwrite_existing, error);
+}
+// tar ships with Windows 10 and later; -a picks the zip format from the name. Archive by name: "."
+// gives "./file" entries, which Windows Explorer shows as an empty zip.
+bool zip_entry(const fs::path& zip, const fs::path& folder, const std::wstring& entry) {
+    auto command = L"tar.exe -a -c -f \""+zip.wstring()+L"\" -C \""+folder.wstring()+L"\" \""+entry+L"\"";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    DWORD code = 1;
+    if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
+        WaitForSingleObject(process.hProcess, 120000);
+        GetExitCodeProcess(process.hProcess, &code);
+        CloseHandle(process.hProcess); CloseHandle(process.hThread);
+    }
+    return !code;
+}
 void report_bug() {
-    if (MessageBoxW(app.window, L"This packs the VR logs, crash dumps and X4's config.xml into a zip and opens a new GitHub issue.\n\n"
+    if (MessageBoxW(app.window, L"This packs the VR logs, crash dumps and X4's config.xml into a zip and opens a new GitHub issue. "
+                    L"If X4 is running in VR, it also adds a picture of each eye.\n\n"
                     L"The files contain paths from this PC, including your Windows user name. Look through the zip before you attach it.\n\n"
                     L"Creating the issue needs a free GitHub account. Without one, post in the Reddit thread and share the zip through a file host.\n\nContinue?",
                     L"Report a bug", MB_ICONINFORMATION | MB_OKCANCEL) != IDOK) return;
@@ -428,6 +519,7 @@ void report_bug() {
     }
     if (const auto process = newest(app.captures, L"process-"); !process.empty()) copy_tail(process/L"events.jsonl", staging/L"events.jsonl", 2*1024*1024);
     copy(x4_config(), L"x4-config.xml");
+    if (running(L"X4.exe")) add_eye_pictures(staging);
     // Summary for the issue text and system.txt.
     std::string gpu = "unknown";
     const auto events = read_file(staging/L"events.jsonl");
@@ -454,23 +546,26 @@ void report_bug() {
         ", side panels "+get(hud, "panels", "default")+" / on foot "+get(hud, "panels_foot", "default")+"\n";
     std::ofstream(staging/L"system.txt", std::ios::binary) << summary << "\nStatus panel:\n" << narrow(text_of(app.controls[StatusText]))
         << "\n\nX4 settings check:\n" << narrow(text_of(app.controls[ChecksText])) << "\n\nExtensions: " << extensions << '\n';
-    // tar ships with Windows 10 and later; -a picks the zip format from the name. Archive the folder
-    // by name: "." gives "./file" entries, which Windows Explorer shows as an empty zip.
-    auto command = L"tar.exe -a -c -f \""+zip.wstring()+L"\" -C \""+app.captures.wstring()+L"\" \""+name+L"\"";
-    STARTUPINFOW startup{sizeof(startup)};
-    PROCESS_INFORMATION process{};
-    DWORD code = 1;
-    if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
-        WaitForSingleObject(process.hProcess, 60000);
-        GetExitCodeProcess(process.hProcess, &code);
-        CloseHandle(process.hProcess); CloseHandle(process.hThread);
-    }
+    const bool packed = zip_entry(zip, app.captures, name);
     fs::remove_all(staging, error);
-    if (code) { MessageBoxW(app.window, (L"Could not create "+zip.wstring()).c_str(), L"Report a bug", MB_ICONERROR); return; }
+    if (!packed) { MessageBoxW(app.window, (L"Could not create "+zip.wstring()).c_str(), L"Report a bug", MB_ICONERROR); return; }
+    // The newest save, as a second zip: saves are ~30 MB, more than GitHub takes per file (25 MB).
+    std::string save_note;
+    const auto config = x4_config();
+    const auto save = config.empty() ? fs::path() : newest(config.parent_path()/L"save", L"", L".xml.gz");
+    const auto save_zip = app.captures/(name+L"-save.zip");
+    if (!save.empty() && MessageBoxW(app.window, (L"Also pack your newest save game ("+save.filename().wstring()+L", "
+            +std::to_wstring(fs::file_size(save, error) >> 20)+L" MB) into a second zip?\n\nIt is too big for GitHub: "
+            L"upload it to a file host such as Google Drive and paste the link into the issue.").c_str(),
+            L"Report a bug", MB_ICONQUESTION | MB_YESNO) == IDYES) {
+        if (zip_entry(save_zip, save.parent_path(), save.filename().wstring()))
+            save_note = "**Save game:** upload `"+narrow(save_zip.filename().wstring())+"` to a file host and paste the link here.\n";
+        else MessageBoxW(app.window, (L"Could not create "+save_zip.wstring()).c_str(), L"Report a bug", MB_ICONERROR);
+    }
     const auto select = L"/select,\""+zip.wstring()+L'"';
     ShellExecuteW(nullptr, L"open", L"explorer.exe", select.c_str(), nullptr, SW_SHOWNORMAL);
     const std::string body = "**What happened?**\n\n\n**Steps to reproduce**\n1. \n\n**What did you expect?**\n\n\n**System** (from X4VRLauncher)\n"+
-        summary+"\n**Logs:** drag `"+narrow(zip.filename().wstring())+"` from the Explorer window that just opened into this box.\n";
+        summary+"\n**Logs:** drag `"+narrow(zip.filename().wstring())+"` from the Explorer window that just opened into this box.\n"+save_note;
     const auto url = std::wstring(project_url)+L"/issues/new?title="+widen(url_encode("[Bug] "))+L"&body="+widen(url_encode(body));
     ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
@@ -558,7 +653,11 @@ void refresh_status() {
     status += std::string("Head tracking DLL path: ")+(tracker ? "ok" : "not set (press Fix head-tracking path)")+"\r\n";
     status += "Build: "+(missing.empty() ? std::string("ok") : "missing "+missing.front())+"\r\n";
     if (elevated()) status += "Run as administrator: on (no image in the headset)\r\n"; // also lands in the bug report's system.txt
-    status += std::string("X4: ")+(x4 ? "running (changes above apply live)" : "not running")+"\r\n";
+    float now{}, baked{}; // native stereo: the headset's eye distance and the one the shaders use (metres)
+    if (x4 && (std::istringstream(read_file(app.captures/L"headset_ipd.txt")) >> now >> baked) && std::fabs(now-baked) > 0.0005f)
+        status += "X4: restart it, eye distance is now "+std::to_string(std::lround(now*1000))+" mm (game uses "
+                  +std::to_string(std::lround(baked*1000))+" mm)\r\n";
+    else status += std::string("X4: ")+(x4 ? "running (changes above apply live)" : "not running")+"\r\n";
     std::error_code error;
     const auto stats_path = app.captures/L"pair_stats.txt";
     const auto age = fs::file_time_type::clock::now()-fs::last_write_time(stats_path, error);
@@ -598,7 +697,10 @@ void refresh_status() {
     CheckDlgButton(app.window, SeatBox, seat_installed() ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(app.controls[SeatBox], !x4);
     // Native stereo draws both eyes from one pose already; shared_pose only pairs alternating eyes.
-    EnableWindow(app.controls[SharedBox], get(app.profile, "stereo", "1") != "2");
+    const bool native = get(app.profile, "stereo", "1") == "2";
+    EnableWindow(app.controls[SharedBox], !native);
+    EnableWindow(app.controls[AsyncBox], !native); // native stereo always uses it
+    if (native) CheckDlgButton(app.window, AsyncBox, BST_CHECKED);
 }
 
 // ---- window ----
@@ -735,6 +837,7 @@ fs::path find_root() { // a source checkout (CMakeLists.txt) or a download packa
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     SetProcessDPIAware();
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); // WIC, for the bug report's eye pictures
     app.root = find_root();
     if (app.root.empty()) { MessageBoxW(nullptr, L"Could not find the X4 VR project folder (config\\stereo.txt) next to this program.", L"X4 VR", MB_ICONERROR); return 1; }
     app.bin = app.root/L"build"/L"Release";
