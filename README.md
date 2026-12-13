@@ -37,6 +37,8 @@ This is an unofficial fan project. It is not affiliated with or endorsed by Egos
   virtual screen in front of you, with the mouse cursor on it.
 - Walking on foot, in stereo with head tracking. Turning with the mouse is compensated so both
   eyes stay aligned during the turn.
+- Native stereo (experimental): both eyes drawn from every X4 frame, see
+  [Native stereo](#native-stereo-experimental).
 - Ctrl+F11 switches to the flat screen at any time. Use it for anything that doesn't work in VR
   yet.
 - A launcher with profiles, a live status panel, a check of X4's graphics settings and a
@@ -250,6 +252,25 @@ starts.
   runtime, which skips SteamVR. SteamVR doesn't need to run then. Overlays that live in SteamVR
   (dashboard, fpsVR, OVR Toolkit) don't show in a native OpenXR runtime. If something looks
   wrong, switch back to OpenVR.
+
+### Native stereo (experimental)
+
+By default the mod alternates the eyes: one X4 frame draws the left eye, the next one the right
+eye. *Native stereo* in the launcher's *VR mode* box draws both eyes from every X4 frame instead,
+so both eyes always show the same moment and each eye gets a new image every frame. It applies the
+next time X4 starts and needs these X4 graphics options, or the right eye shows wrong images:
+
+| Option | Setting |
+| --- | --- |
+| Anti-aliasing | Off or a non-temporal one (FXAA, MSAA) |
+| Upscaling, DLSS, DLSS frame generation, FSR 3 frame generation | Off |
+| SSAO, screen space reflections, volumetric fog | Off |
+| Chromatic aberration, distortion | Off |
+
+Glow worked in testing; the other options haven't been checked yet. In native stereo,
+anything nearer than half a metre, such as the interaction menu, looks half a metre away
+(`stereo_near`), and the mouse cursor sits at that distance too. Please report how it runs for
+you, together with your GPU and headset.
 
 ## Updating
 
