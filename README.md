@@ -232,7 +232,7 @@ The launcher stays open while you play. Changes you make in it apply within half
 kept when you restart the launcher, and it shows the frame rate the headset is getting. It keeps
 profiles with your VR mode, world scale, prediction, stutter protection and the X4 resolution
 you want: type a name and press *Save*. It comes with *Default* (made on a Varjo Aero) and
-*Pair 90 Hz (experimental)*, and with two for streamed headsets:
+*Pair 90 Hz (experimental)* and *Native stereo (experimental)*, and with two for streamed headsets:
 - *Steam Link (Quest, Steam Frame)* turns on the fix for the jittering right eye.
 - *Virtual Desktop (Quest, Pico)* uses Virtual Desktop's own OpenXR runtime (VDXR), because through
   SteamVR the left eye flickered. It applies the next time X4 starts.
@@ -256,7 +256,7 @@ starts.
 ### Native stereo (experimental)
 
 By default the mod alternates the eyes: one X4 frame draws the left eye, the next one the right
-eye. *Native stereo* in the launcher's *VR mode* box draws both eyes from every X4 frame instead,
+eye. *Native stereo* in the launcher's *VR mode* box, or the *Native stereo (experimental)* profile, draws both eyes from every X4 frame instead,
 so both eyes always show the same moment and each eye gets a new image every frame. It applies the
 next time X4 starts and needs these X4 graphics options, or the right eye shows wrong images:
 

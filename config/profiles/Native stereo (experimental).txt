@@ -1,0 +1,13 @@
+# Native stereo (experimental): both eyes are drawn from every X4 frame. Applies at the next X4 start.
+# Needs X4's temporal anti-aliasing, upscaling, DLSS, frame generation, SSAO, screen space reflections,
+# volumetric fog, chromatic aberration and distortion off (README: Native stereo).
+stereo=2
+pair=0
+shared_pose=0
+hud_fixed=1
+ipd_scale=1.00
+predict=0.035
+async_submit=1
+runtime=openvr
+x4_width=0
+x4_height=0
