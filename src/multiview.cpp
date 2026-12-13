@@ -333,7 +333,7 @@ VkShaderModule stereo_module(VkShaderModule handle) {
     SpirvPatchOptions patch;
     // Every pass, also those without depth: X4 draws the cockpit HUD there, with cameras that follow the
     // head in metres. The shift itself leaves 2D drawing alone, whose matrices are not perspective ones.
-    patch.eye_x[0] = options.eye_x[0]; patch.eye_x[1] = options.eye_x[1];
+    patch.eye_x[0] = options.eye_x[0]; patch.eye_x[1] = options.eye_x[1]; patch.nearest = options.nearest;
     patch.bindless_half = table_half;
     const auto result = patch_spirv(*module.words, patch);
     VkShaderModule patched{};

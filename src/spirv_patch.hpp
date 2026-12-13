@@ -8,6 +8,7 @@
 namespace x4vr {
 struct SpirvPatchOptions {
     float eye_x[2]{};                  // eye position along camera x, in metres, per view
+    float nearest = 0;                   // nearer than this (metres) keeps this distance's eye offset; 0 = off
     uint32_t bindless_half = 26653;    // view 1 reads texture table entry index + bindless_half
 };
 struct SpirvPatch {

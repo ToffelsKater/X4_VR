@@ -213,6 +213,7 @@ Quit X4 normally when you're done.
 | --- | --- |
 | Ctrl+F12 | Recenter the view. Also moves the virtual screen in front of you. |
 | Ctrl+F11 | Switch to the flat virtual screen and back. |
+| Ctrl+F10 | Hold the mouse cursor in the middle of the screen, and let it go again. Fullscreen menus keep a free cursor. |
 
 Always recenter with Ctrl+F12. X4's own *Reset Head Tracking* key breaks the calibration. After
 a SteamVR *Reset seated position*, press Ctrl+F12 again.
@@ -228,7 +229,11 @@ menu that is hard to read in 3D. Press it again to return to VR.
 The launcher stays open while you play. Changes you make in it apply within half a second, are
 kept when you restart the launcher, and it shows the frame rate the headset is getting. It keeps
 profiles with your VR mode, world scale, prediction, stutter protection and the X4 resolution
-you want: type a name and press *Save*. It comes with two, *Default* and *Pair 90 Hz (experimental)*.
+you want: type a name and press *Save*. It comes with *Default* (made on a Varjo Aero) and
+*Pair 90 Hz (experimental)*, and with two for streamed headsets:
+- *Steam Link (Quest, Steam Frame)* turns on the fix for the jittering right eye.
+- *Virtual Desktop (Quest, Pico)* uses Virtual Desktop's own OpenXR runtime (VDXR), because through
+  SteamVR the left eye flickered. It applies the next time X4 starts.
 
 You can also start the game without the launcher:
 `powershell -ExecutionPolicy Bypass -File X4_VR\scripts\play.ps1`
@@ -284,8 +289,10 @@ writes `stereo`, `pair`, `ipd_scale`, `predict`, `async_submit`, `external_vr`, 
 | `external_vr` | 0 | 1 = for the external camera (F2/F3) the virtual screen fills your view like a window, instead of the smaller screen. The picture has no depth, because X4 does not move this camera with the head. |
 | `external_distance` | 20 | How far away that large screen stands, in metres. |
 | `shared_pose` | 0 | 1 = both eyes of a pair are drawn from one head pose. Fixes the jittering right eye over Steam Link and on the Steam Frame. |
-| `hud_fixed` | 0 | 1 = the cockpit HUD (crosshair, target panel, radar, message panel) stays fixed to the ship instead of moving against your head turns. In the launcher as *Cockpit HUD fixed to the ship*. X4 9.00 only. |
-| `cursor`, `cursor_distance` | 1, 5 | Mouse cursor on (1) or off (0), and how far it floats in the stereo view, in metres. |
+| `hud_fixed` | 0 | 1 = the cockpit HUD (crosshair, target panel, radar, message panel), the interaction menu and the "Game paused" text stay fixed to the ship instead of moving against your head turns. In the launcher as *Cockpit HUD fixed to the ship*. X4 9.00 only. |
+| `walk_pitch_lock` | 1 | 1 = on foot the mouse turns the view only sideways; looking up and down is the headset's job. 0 = the mouse tilts the view too. |
+| `stereo_near` | 0.5 | Native stereo only: things nearer than this many metres, such as the interaction menu, look as far away as this distance. 0 = true depth. Read when X4 starts. |
+| `cursor`, `cursor_distance` | 1, 5 | Mouse cursor on (1) or off (0), and how far it floats in the stereo view, in metres. In native stereo it floats no farther than `stereo_near`. |
 | `turn_comp` | 1 | Mouse-turn compensation: 1 = on foot, 0 = off, 2 = also in the cockpit (there it keeps the world aligned during ship turns but shifts the cockpit interior instead). |
 
 ## Smoother frames (optional)

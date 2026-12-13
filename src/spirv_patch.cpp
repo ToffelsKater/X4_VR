@@ -330,10 +330,18 @@ private:
             scale = value(OpFDiv, f, {value(OpDot, f, {combined, plain}), safe});
         }
         const auto used = value(OpSelect, f, {is_perspective, scale, constant(0.f)});
-        const auto offset = value(OpFMul, f, {used, eye_x(model_vertex)});
+        auto offset = value(OpFMul, f, {used, eye_x(model_vertex)});
         const auto p = pointer(storage_output, f);
-        const auto x = position_member_ == UINT32_MAX ? value(OpAccessChain, p, {position_variable_, constant(u, 0)})
-            : value(OpAccessChain, p, {position_variable_, constant(u, position_member_), constant(u, 0)});
+        const auto component = [&](uint32_t c) {
+            return position_member_ == UINT32_MAX ? value(OpAccessChain, p, {position_variable_, constant(u, c)})
+                : value(OpAccessChain, p, {position_variable_, constant(u, position_member_), constant(u, c)});
+        };
+        const auto x = component(0);
+        if (options_.nearest > 0) { // w is the distance: nearer than nearest, the offset shrinks with w (a linear map, clipping stays right)
+            const auto w = value(OpLoad, f, {component(3)});
+            const auto factor = value(OpSelect, f, {above(w, options_.nearest), constant(1.f), value(OpFDiv, f, {w, constant(options_.nearest)})});
+            offset = value(OpFMul, f, {offset, factor});
+        }
         const auto moved = value(OpFSub, f, {value(OpLoad, f, {x}), offset});
         emit_->push_back({OpStore, {x, moved}});
     }

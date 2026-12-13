@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -124,6 +125,7 @@ bool enable_on_foot_tracking() {
 // into its render queue, give it the scene's projection; with hud_fixed off, its own comes back.
 // Measured with it on: 0.00 degrees of HUD motion at +-20 degrees yaw and 15 pitch; at rest the
 // crosshair's side bars sit about 20% closer to the centre.
+std::atomic_bool menu_shown{}; // a fullscreen menu (main menu, map): set on the game thread in FTGetData
 using HudCameraUpdate = void (*)(void* engine, void* update);
 HudCameraUpdate hud_camera_original{};
 const x4vr::code::x4::HudCamera* hud_camera{};
@@ -134,20 +136,40 @@ void hud_camera_update(void* engine, void* update) {
                                                       strnlen(reinterpret_cast<const char*>(queue+hud_camera->label), 64)) : "";
     if (!label.starts_with(hud_camera->prefix)) label = "";
     label.remove_prefix(label.empty() ? 0 : hud_camera->prefix.size());
-    if (label == "cockpit_crosshair" || label == "monitors") {
+    // Every presentation name once in the debug log, to find which one draws a UI element.
+    static std::map<std::string, int, std::less<>> seen;
+    if (!label.empty() && seen.try_emplace(std::string(label), 0).second)
+        OutputDebugStringA(("X4VR freetrack: Anark camera "+std::string(label)+"\n").c_str());
+    // dialogmenu and widget*: the interaction menu moved against the head in native stereo (2026-12-13).
+    // Fullscreen menus are drawn by widget_fullscreen too; their layout needs X4's own projection
+    // (infobar kept the same way, untested in menus).
+    // The others are candidates to switch on with hud_layers while measuring.
+    static constexpr std::string_view hud_layer_names[]{"cockpit_crosshair", "monitors", "dialogmenu", "widget", "debugline",
+        "infobar", "loading", "promo", "targetsystem", "compass", "overlay", "subchannel", "firstperson_crosshair", "gameover"};
+    int layer = -1;
+    for (int i = 0; i < int(std::size(hud_layer_names)); ++i)
+        if (label.starts_with(hud_layer_names[i])) { layer = i; break; }
+    if (layer >= 0) {
         // The pose update rebuilds the projection from the camera's field of view (9.00:
         // 0xf414c0: scale y = 1/tan(fov/2)/aspect term), so set that: tan(fov/2) grows by
         // own scale y * game_tan_y, which makes scale y 1/game_tan_y like the scene's.
         // X4's own values per presentation, from its first camera (views are rebuilt with a save
         // load, with the same values); both update on X4's UI thread only.
         struct Own { bool known; float fov, scale_y; };
-        static Own own[2]{};
-        auto& mine = own[label == "monitors"];
+        static std::map<std::string, Own, std::less<>> own;
+        auto& mine = own[std::string(label)];
         auto* camera = view+hud_camera->camera;
         auto& fov = *reinterpret_cast<float*>(camera+hud_camera->fov);
-        if (!mine.known) mine = {true, fov, reinterpret_cast<const float*>(camera+hud_camera->projection)[5]};
+        if (!mine.known) {
+            const auto* projection = reinterpret_cast<const float*>(camera+hud_camera->projection);
+            mine = {true, fov, projection[5]};
+            char line[160];
+            std::snprintf(line, sizeof(line), "X4VR freetrack: Anark camera %.*s fov %.5f P00 %.5f P11 %.5f\n", int(label.size()), label.data(), fov, projection[0], projection[5]);
+            OutputDebugStringA(line);
+        }
         const auto settings = x4vr::stereo_settings();
-        fov = settings.hud_fixed ? 2*std::atan(std::tan(mine.fov/2)*mine.scale_y*settings.game_tan_y) : mine.fov;
+        const bool fix = settings.hud_fixed && (settings.hud_layers >> layer & 1) && !((label.starts_with("widget") || label.starts_with("infobar")) && menu_shown);
+        fov = fix ? 2*std::atan(std::tan(mine.fov/2)*mine.scale_y*settings.game_tan_y) : mine.fov;
     }
     hud_camera_original(engine, update);
 }
@@ -169,6 +191,33 @@ void fix_hud_camera() {
         return;
     }
     log_mismatch("HUD camera update");
+}
+// Vertical mouse look on foot (walk_pitch_lock): X4 reads the mouse through raw input. While the player
+// walks and the mouse steers the view (cursor hidden), its vertical movement is dropped, so only the
+// headset tilts the view. Menus and the interaction cursor keep it.
+std::atomic_bool pitch_locked{};
+using RawInputData = UINT (WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+RawInputData raw_input_original{};
+UINT WINAPI raw_input_data(HRAWINPUT input, UINT command, LPVOID data, PUINT size, UINT header) {
+    const auto result = raw_input_original(input, command, data, size, header);
+    if (command != RID_INPUT || !data || result == UINT(-1) || result < sizeof(RAWINPUTHEADER) || !pitch_locked) return result;
+    auto& raw = *static_cast<RAWINPUT*>(data);
+    CURSORINFO cursor{sizeof(cursor)};
+    if (raw.header.dwType == RIM_TYPEMOUSE && !(raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) &&
+        GetCursorInfo(&cursor) && !(cursor.flags & CURSOR_SHOWING)) {
+        static bool told{};
+        if (raw.data.mouse.lLastY && !told) { told = true; OutputDebugStringA("X4VR freetrack: vertical mouse look dropped on foot\n"); }
+        raw.data.mouse.lLastY = 0;
+    }
+    return result;
+}
+void lock_walking_pitch() {
+    void* original{};
+    const auto status = MH_Initialize();
+    if ((status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED) ||
+        MH_CreateHookApi(L"user32", "GetRawInputData", reinterpret_cast<void*>(&raw_input_data), &original) != MH_OK) return;
+    raw_input_original = reinterpret_cast<RawInputData>(original);
+    if (MH_EnableHook(MH_ALL_HOOKS) == MH_OK) OutputDebugStringA("X4VR freetrack: raw mouse input hooked\n");
 }
 // The rendered camera in mode 0 without a movement controller (+0x20): the player walking.
 bool camera_on_foot() {
@@ -318,6 +367,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl FTGetData(FreeTrackData* data) {
             disable_rival_trackers();
             on_foot_tracking = enable_on_foot_tracking();
             fix_hud_camera();
+            lock_walking_pitch();
             if (set_strength && get_strength) {
                 set_strength(1);
                 OutputDebugStringA(((get_strength() == 1 ? "X4VR freetrack: head smoothing disabled (strength 1, tracker "
@@ -337,6 +387,8 @@ extern "C" __declspec(dllexport) BOOL __cdecl FTGetData(FreeTrackData* data) {
         // is for the next frame's eye, one frame further ahead.
         // ponytail: one frame = 1/90 s (Aero), read the headset refresh if other rates matter.
         const bool walking = on_foot_tracking && camera_on_foot();
+        menu_shown = fullscreen_menu();
+        pitch_locked = walking && settings.walk_pitch_lock && !menu_shown;
         auto head = x4vr::Matrix::identity();
         const bool tracked = runtime->predicted_tracking(head, settings.predict+(walking ? 1.f/90 : 0.f)) == x4vr::FrameStatus::ready;
         if (!tracked && !settings.synth) return FALSE;
@@ -365,6 +417,23 @@ extern "C" __declspec(dllexport) BOOL __cdecl FTGetData(FreeTrackData* data) {
             char root[1024]{};
             if (GetEnvironmentVariableA("X4VR_CAPTURE_DIR", root, sizeof(root)))
                 x4vr::write_file_later(std::string(root)+"/ftgetdata_caller.txt", std::string(line)+"\n", false);
+        }
+        // Ctrl+F10 toggles holding the mouse cursor in the middle of X4's window, every frame (community
+        // request 2026-12-13). Fullscreen menus keep a free cursor.
+        static bool centre_keys = false, centred = false;
+        if (ctrl_pressed(VK_F10, centre_keys)) {
+            centred = !centred;
+            OutputDebugStringA(centred ? "X4VR freetrack: mouse held at the centre (Ctrl+F10)\n" : "X4VR freetrack: mouse free (Ctrl+F10)\n");
+        }
+        if (centred && !fullscreen_menu()) {
+            const HWND window = GetForegroundWindow();
+            DWORD pid{};
+            RECT r{};
+            if (window && GetWindowThreadProcessId(window, &pid) && pid == GetCurrentProcessId() && GetClientRect(window, &r)) {
+                POINT middle{r.right/2, r.bottom/2};
+                ClientToScreen(window, &middle);
+                SetCursorPos(middle.x, middle.y);
+            }
         }
         // Ctrl+F11 toggles the theater screen by hand: the way out of anything VR gets wrong.
         static bool theater_keys = false, forced_theater = false;

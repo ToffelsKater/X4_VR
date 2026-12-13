@@ -25,6 +25,7 @@ private:
 };
 struct Options {
     float eye_x[2]{};          // eye positions along camera x in metres; both 0 = two identical eyes
+    float nearest = 0;           // SpirvPatchOptions::nearest
     uint32_t compare_every = 0; // log how far both layers of every n-th presented image differ; 0 = never
     void (*write)(const std::string&) = nullptr; // one JSON object per call; must not call Vulkan
 };

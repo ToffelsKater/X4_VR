@@ -1,0 +1,11 @@
+# Quest or Pico streamed with Virtual Desktop. Through SteamVR its left eye flickered (issue #21);
+# through Virtual Desktop's own OpenXR runtime (VDXR) it was clean. Applies at the next X4 start.
+stereo=1
+pair=0
+shared_pose=0
+ipd_scale=1.00
+predict=0.035
+async_submit=1
+runtime=openxr
+x4_width=0
+x4_height=0

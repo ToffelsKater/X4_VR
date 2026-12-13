@@ -474,7 +474,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical, 
     if (multiview && multiview->on()) {
         x4vr::multiview::Options options;
         const auto eyes = multiview_eyes(parent->runtime.get());
-        options.eye_x[0] = eyes[0]; options.eye_x[1] = eyes[1];
+        options.eye_x[0] = eyes[0]; options.eye_x[1] = eyes[1]; options.nearest = x4vr::stereo_settings().stereo_near;
         options.compare_every = uint32_t(environment_number(L"X4VR_MULTIVIEW_COMPARE"));
         options.write = [](const std::string& text) { log([&](auto& s) { s << text; }); };
         x4vr::multiview::device_created(*output, data.memory_properties, gdpa, data.set_loader_data, options);
@@ -1190,7 +1190,9 @@ void update_cursor(const Device& d, Cursor& c, const x4vr::StereoSettings& s, co
         per_pixel = width/float(client.right);
         placement.m[0][3] = (u-0.5f)*width; placement.m[1][3] = (0.5f-v)*height; placement.m[2][3] = 0.002f;
     } else { // head-relative, on a plane cursor_distance ahead, along the game camera's ray
-        const float distance = s.cursor_distance, tan_y = s.game_tan_y, tan_x = tan_y*float(client.right)/float(client.bottom);
+        // Native stereo shows near UI (the interaction menu) at stereo_near; the cursor is drawn over it, so
+        // it must not look farther away (2026-12-13: at 5 m it looked both in front of and behind the menu).
+        const float distance = x4vr::multiview::active() && s.stereo_near > 0 ? std::min(s.cursor_distance, s.stereo_near) : s.cursor_distance, tan_y = s.game_tan_y, tan_x = tan_y*float(client.right)/float(client.bottom);
         per_pixel = 2*distance*tan_y/float(client.bottom);
         placement.m[0][3] = (2*u-1)*tan_x*distance; placement.m[1][3] = (1-2*v)*tan_y*distance; placement.m[2][3] = -distance;
     }

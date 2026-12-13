@@ -27,6 +27,14 @@ if ($PoseHook -and $Target -ne 'Game') { throw 'The native pose hook requires th
 if ($PoseHook) { $CrashWatch = $true }
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $binaryDirectory = Join-Path $projectRoot "$BuildDirectory/$Configuration"
+if ($Target -eq 'Game') { # X4 loads FreeTrackClient64.dll from this registry path: use the same build as the layer
+    $tracking = (Resolve-Path $binaryDirectory).Path
+    $current = (Get-ItemProperty -Path 'HKCU:\Software\FreeTrack\FreeTrackClient' -ErrorAction SilentlyContinue).Path
+    if ($current -ne $tracking) {
+        Set-ItemProperty -Path 'HKCU:\Software\FreeTrack\FreeTrackClient' -Name Path -Value $tracking
+        Write-Host "FreeTrack path: $tracking (was $current)"
+    }
+}
 if ($HeadLook -and -not (Test-Path -LiteralPath (Join-Path $binaryDirectory 'x4_openvr.dll'))) {
     throw 'Build the shared-runtime/head-look version first; older observation binaries cannot enable tracking'
 }

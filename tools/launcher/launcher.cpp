@@ -27,7 +27,7 @@ namespace fs = std::filesystem;
 using namespace x4vr::launcher;
 
 namespace {
-enum Id { ProfileBox = 100, SaveButton, DeleteButton, ModeAlternate, ModePair, ModeMono, ScaleBar, ScaleText,
+enum Id { ProfileBox = 100, SaveButton, DeleteButton, ModeAlternate, ModePair, ModeMono, ModeNative, ScaleBar, ScaleText,
           PredictBar, PredictText, AsyncBox, ExternalBox, SharedBox, RecenterButton, RuntimeBox, WidthEdit, HeightEdit, ChecksText, FixButton, StatusText, PlayButton, TrackerButton,
           HudEdit, HudApply, HudRemove, HudText, SeatBox, ReportButton, ScreenDistanceEdit, ScreenWidthEdit, PanelEdit, HudFixedBox, FootEdit };
 constexpr const wchar_t* project_url = L"https://github.com/ToffelsKater/X4_VR";
@@ -151,8 +151,9 @@ void apply_live(int recenter_step = 0) {
 }
 void fill_controls() {
     app.filling = true;
-    const bool stereo = get(app.profile, "stereo", "1") != "0", pair = get(app.profile, "pair", "0") == "1";
-    CheckRadioButton(app.window, ModeAlternate, ModeMono, !stereo ? ModeMono : pair ? ModePair : ModeAlternate);
+    const auto mode = get(app.profile, "stereo", "1");
+    const bool pair = get(app.profile, "pair", "0") == "1";
+    CheckRadioButton(app.window, ModeAlternate, ModeNative, mode == "0" ? ModeMono : mode == "2" ? ModeNative : pair ? ModePair : ModeAlternate);
     const auto scale = std::atof(get(app.profile, "ipd_scale", "1").c_str());
     SendMessageW(app.controls[ScaleBar], TBM_SETPOS, TRUE, LPARAM(std::lround(scale*100)));
     const auto predict = std::atof(get(app.profile, "predict", "0.035").c_str());
@@ -179,7 +180,7 @@ void update_labels() {
 void controls_changed() {
     if (app.filling) return;
     const bool mono = IsDlgButtonChecked(app.window, ModeMono), pair = IsDlgButtonChecked(app.window, ModePair);
-    set(app.profile, "stereo", mono ? "0" : "1");
+    set(app.profile, "stereo", mono ? "0" : IsDlgButtonChecked(app.window, ModeNative) ? "2" : "1");
     set(app.profile, "pair", pair ? "1" : "0");
     char value[32];
     sprintf_s(value, "%.2f", double(SendMessageW(app.controls[ScaleBar], TBM_GETPOS, 0, 0))/100);
@@ -612,55 +613,56 @@ void create_controls() {
     add(L"COMBOBOX", L"", CBS_DROPDOWN | CBS_SORT | WS_VSCROLL | WS_TABSTOP, 80, 14, 244, 200, ProfileBox);
     add(L"BUTTON", L"Save", BS_PUSHBUTTON | WS_TABSTOP, 332, 13, 80, 26, SaveButton);
     add(L"BUTTON", L"Delete", BS_PUSHBUTTON | WS_TABSTOP, 418, 13, 86, 26, DeleteButton);
-    add(L"BUTTON", L"VR mode", BS_GROUPBOX, 16, 48, 488, 96, 0);
+    add(L"BUTTON", L"VR mode", BS_GROUPBOX, 16, 48, 488, 120, 0);
     add(L"BUTTON", L"Alternate eyes: 45 Hz per eye, needs a steady 90 fps (recommended)", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 28, 68, 470, 22, ModeAlternate);
     add(L"BUTTON", L"Pair: 90 Hz per eye, needs 180 fps (experimental)", BS_AUTORADIOBUTTON, 28, 92, 470, 22, ModePair);
     add(L"BUTTON", L"Mono: same image in both eyes, no depth", BS_AUTORADIOBUTTON, 28, 116, 470, 22, ModeMono);
-    add(L"STATIC", L"World scale", 0, 16, 160, 110, 20, 0);
-    add(TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP, 124, 154, 300, 30, ScaleBar);
-    add(L"STATIC", L"", 0, 432, 160, 72, 20, ScaleText);
-    add(L"STATIC", L"Prediction", 0, 16, 196, 110, 20, 0);
-    add(TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP, 124, 190, 300, 30, PredictBar);
-    add(L"STATIC", L"", 0, 432, 196, 72, 20, PredictText);
-    add(L"STATIC", L"VR runtime", 0, 16, 232, 110, 20, 0);
-    add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 124, 228, 300, 100, RuntimeBox);
-    add(L"STATIC", L"next start", 0, 432, 232, 72, 20, 0);
-    add(L"BUTTON", L"Stutter protection (async submission)", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 264, 300, 22, AsyncBox);
-    add(L"BUTTON", L"Recenter view (Ctrl+F12)", BS_PUSHBUTTON | WS_TABSTOP, 330, 262, 174, 26, RecenterButton);
-    add(L"BUTTON", L"External views (F2/F3): screen fills the view", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 290, 488, 22, ExternalBox);
-    add(L"BUTTON", L"Steam Link / Steam Frame: fix the jittering right eye", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 314, 488, 22, SharedBox);
-    add(L"BUTTON", L"Cockpit HUD fixed to the ship (no swimming when you turn your head)", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 338, 488, 22, HudFixedBox);
-    add(L"STATIC", L"Flat screen distance", 0, 16, 368, 128, 20, 0);
-    add(L"EDIT", L"", WS_BORDER | WS_TABSTOP, 148, 365, 48, 24, ScreenDistanceEdit);
-    add(L"STATIC", L"m    width", 0, 202, 368, 60, 20, 0);
-    add(L"EDIT", L"", WS_BORDER | WS_TABSTOP, 266, 365, 48, 24, ScreenWidthEdit);
-    add(L"STATIC", L"m    (0.5 to 10, applies live)", 0, 320, 368, 184, 20, 0);
-    add(L"BUTTON", L"X4 settings", BS_GROUPBOX, 16, 402, 488, 170, 0);
-    add(L"STATIC", L"Resolution", 0, 28, 426, 80, 20, 0);
-    add(L"EDIT", L"", ES_NUMBER | WS_BORDER | WS_TABSTOP, 112, 423, 64, 24, WidthEdit);
-    add(L"STATIC", L"x", 0, 182, 426, 12, 20, 0);
-    add(L"EDIT", L"", ES_NUMBER | WS_BORDER | WS_TABSTOP, 196, 423, 64, 24, HeightEdit);
-    add(L"STATIC", L"(0 = don't check)", 0, 268, 426, 230, 20, 0);
-    add(L"STATIC", L"", 0, 28, 454, 470, 80, ChecksText);
-    add(L"BUTTON", L"Fix X4 settings", BS_PUSHBUTTON | WS_TABSTOP, 28, 538, 180, 26, FixButton);
-    add(L"STATIC", L"Backs up config.xml; X4 must be closed", 0, 216, 542, 284, 20, 0);
-    add(L"BUTTON", L"HUD distance (X4 extension, applies at the next start)", BS_GROUPBOX, 16, 580, 488, 76, 0);
-    add(L"STATIC", L"Factor", 0, 28, 604, 44, 20, 0);
-    add(L"EDIT", L"2.5", WS_BORDER | WS_TABSTOP, 74, 601, 40, 24, HudEdit);
-    add(L"STATIC", L"Side panels: ship", 0, 122, 604, 104, 20, 0);
-    add(L"EDIT", widen(format_number(corner_pull)).c_str(), WS_BORDER | WS_TABSTOP, 228, 601, 40, 24, PanelEdit);
-    add(L"STATIC", L"on foot", 0, 276, 604, 46, 20, 0);
-    add(L"EDIT", widen(format_number(foot_pull)).c_str(), WS_BORDER | WS_TABSTOP, 324, 601, 40, 24, FootEdit);
-    add(L"BUTTON", L"Apply", BS_PUSHBUTTON | WS_TABSTOP, 372, 600, 64, 26, HudApply);
-    add(L"BUTTON", L"Remove", BS_PUSHBUTTON | WS_TABSTOP, 440, 600, 58, 26, HudRemove);
-    add(L"STATIC", L"", 0, 28, 632, 470, 20, HudText);
-    add(L"BUTTON", widen("Camera further back in ships where it sits too far forward ("+seat_ships()+")").c_str(), BS_AUTOCHECKBOX | WS_TABSTOP, 16, 662, 488, 22, SeatBox);
-    add(L"BUTTON", L"Status", BS_GROUPBOX, 16, 694, 488, 142, 0);
-    add(L"STATIC", L"", 0, 28, 714, 470, 86, StatusText);
-    add(L"BUTTON", L"Fix head-tracking path", BS_PUSHBUTTON | WS_TABSTOP, 28, 802, 180, 26, TrackerButton);
-    add(L"BUTTON", L"Play X4 in VR", BS_DEFPUSHBUTTON | WS_TABSTOP, 16, 846, 376, 40, PlayButton);
-    add(L"BUTTON", L"Report a bug", BS_PUSHBUTTON | WS_TABSTOP, 400, 846, 104, 40, ReportButton);
-    add(L"STATIC", L"In game: Ctrl+F12 recenters, Ctrl+F11 switches to the flat theater screen and back.", 0, 16, 894, 488, 20, 0);
+    add(L"BUTTON", L"Native stereo: both eyes from every frame (experimental, next start)", BS_AUTORADIOBUTTON, 28, 140, 470, 22, ModeNative);
+    add(L"STATIC", L"World scale", 0, 16, 184, 110, 20, 0);
+    add(TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP, 124, 178, 300, 30, ScaleBar);
+    add(L"STATIC", L"", 0, 432, 184, 72, 20, ScaleText);
+    add(L"STATIC", L"Prediction", 0, 16, 220, 110, 20, 0);
+    add(TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP, 124, 214, 300, 30, PredictBar);
+    add(L"STATIC", L"", 0, 432, 220, 72, 20, PredictText);
+    add(L"STATIC", L"VR runtime", 0, 16, 256, 110, 20, 0);
+    add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 124, 252, 300, 100, RuntimeBox);
+    add(L"STATIC", L"next start", 0, 432, 256, 72, 20, 0);
+    add(L"BUTTON", L"Stutter protection (async submission)", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 288, 300, 22, AsyncBox);
+    add(L"BUTTON", L"Recenter view (Ctrl+F12)", BS_PUSHBUTTON | WS_TABSTOP, 330, 286, 174, 26, RecenterButton);
+    add(L"BUTTON", L"External views (F2/F3): screen fills the view", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 314, 488, 22, ExternalBox);
+    add(L"BUTTON", L"Steam Link / Steam Frame: fix the jittering right eye", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 338, 488, 22, SharedBox);
+    add(L"BUTTON", L"Cockpit HUD fixed to the ship (no swimming when you turn your head)", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 362, 488, 22, HudFixedBox);
+    add(L"STATIC", L"Flat screen distance", 0, 16, 392, 128, 20, 0);
+    add(L"EDIT", L"", WS_BORDER | WS_TABSTOP, 148, 389, 48, 24, ScreenDistanceEdit);
+    add(L"STATIC", L"m    width", 0, 202, 392, 60, 20, 0);
+    add(L"EDIT", L"", WS_BORDER | WS_TABSTOP, 266, 389, 48, 24, ScreenWidthEdit);
+    add(L"STATIC", L"m    (0.5 to 10, applies live)", 0, 320, 392, 184, 20, 0);
+    add(L"BUTTON", L"X4 settings", BS_GROUPBOX, 16, 426, 488, 170, 0);
+    add(L"STATIC", L"Resolution", 0, 28, 450, 80, 20, 0);
+    add(L"EDIT", L"", ES_NUMBER | WS_BORDER | WS_TABSTOP, 112, 447, 64, 24, WidthEdit);
+    add(L"STATIC", L"x", 0, 182, 450, 12, 20, 0);
+    add(L"EDIT", L"", ES_NUMBER | WS_BORDER | WS_TABSTOP, 196, 447, 64, 24, HeightEdit);
+    add(L"STATIC", L"(0 = don't check)", 0, 268, 450, 230, 20, 0);
+    add(L"STATIC", L"", 0, 28, 478, 470, 80, ChecksText);
+    add(L"BUTTON", L"Fix X4 settings", BS_PUSHBUTTON | WS_TABSTOP, 28, 562, 180, 26, FixButton);
+    add(L"STATIC", L"Backs up config.xml; X4 must be closed", 0, 216, 566, 284, 20, 0);
+    add(L"BUTTON", L"HUD distance (X4 extension, applies at the next start)", BS_GROUPBOX, 16, 604, 488, 76, 0);
+    add(L"STATIC", L"Factor", 0, 28, 628, 44, 20, 0);
+    add(L"EDIT", L"2.5", WS_BORDER | WS_TABSTOP, 74, 625, 40, 24, HudEdit);
+    add(L"STATIC", L"Side panels: ship", 0, 122, 628, 104, 20, 0);
+    add(L"EDIT", widen(format_number(corner_pull)).c_str(), WS_BORDER | WS_TABSTOP, 228, 625, 40, 24, PanelEdit);
+    add(L"STATIC", L"on foot", 0, 276, 628, 46, 20, 0);
+    add(L"EDIT", widen(format_number(foot_pull)).c_str(), WS_BORDER | WS_TABSTOP, 324, 625, 40, 24, FootEdit);
+    add(L"BUTTON", L"Apply", BS_PUSHBUTTON | WS_TABSTOP, 372, 624, 64, 26, HudApply);
+    add(L"BUTTON", L"Remove", BS_PUSHBUTTON | WS_TABSTOP, 440, 624, 58, 26, HudRemove);
+    add(L"STATIC", L"", 0, 28, 656, 470, 20, HudText);
+    add(L"BUTTON", widen("Camera further back in ships where it sits too far forward ("+seat_ships()+")").c_str(), BS_AUTOCHECKBOX | WS_TABSTOP, 16, 686, 488, 22, SeatBox);
+    add(L"BUTTON", L"Status", BS_GROUPBOX, 16, 718, 488, 142, 0);
+    add(L"STATIC", L"", 0, 28, 738, 470, 86, StatusText);
+    add(L"BUTTON", L"Fix head-tracking path", BS_PUSHBUTTON | WS_TABSTOP, 28, 826, 180, 26, TrackerButton);
+    add(L"BUTTON", L"Play X4 in VR", BS_DEFPUSHBUTTON | WS_TABSTOP, 16, 870, 376, 40, PlayButton);
+    add(L"BUTTON", L"Report a bug", BS_PUSHBUTTON | WS_TABSTOP, 400, 870, 104, 40, ReportButton);
+    add(L"STATIC", L"In game: Ctrl+F12 recenters, Ctrl+F11 switches to the flat theater screen and back.", 0, 16, 918, 488, 20, 0);
     SendMessageW(app.controls[ScaleBar], TBM_SETRANGE, TRUE, MAKELPARAM(50, 200));
     SendMessageW(app.controls[PredictBar], TBM_SETRANGE, TRUE, MAKELPARAM(0, 60));
     SendMessageW(app.controls[RuntimeBox], CB_ADDSTRING, 0, LPARAM(L"OpenVR (SteamVR)"));
@@ -693,7 +695,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
                 std::error_code error; fs::remove(app.profiles/(name+L".txt"), error);
                 refresh_profiles(L"");
             }
-        } else if ((id >= ModeAlternate && id <= ModeMono) || (id >= AsyncBox && id <= SharedBox) || id == HudFixedBox) {
+        } else if ((id >= ModeAlternate && id <= ModeNative) || (id >= AsyncBox && id <= SharedBox) || id == HudFixedBox) {
             if (code == BN_CLICKED) controls_changed();
         } else if (id == RuntimeBox && code == CBN_SELCHANGE) {
             controls_changed();
@@ -741,13 +743,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&common);
     const auto screen = GetDC(nullptr); const int system_dpi = GetDeviceCaps(screen, LOGPIXELSY); ReleaseDC(nullptr, screen);
-    // The layout is 922 px tall at 96 dpi: at 125 % on a 1080p screen, Play sat below the screen.
+    // The layout is 946 px tall at 96 dpi: at 125 % on a 1080p screen, Play sat below the screen.
     // Shrink layout and font until the window fits the work area, and place the window inside it.
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT work{}, frame{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     AdjustWindowRect(&frame, style, FALSE);
-    app.dpi = std::min(system_dpi, int(work.bottom-work.top-(frame.bottom-frame.top))*96/922);
+    app.dpi = std::min(system_dpi, int(work.bottom-work.top-(frame.bottom-frame.top))*96/946);
     NONCLIENTMETRICSW metrics{sizeof(metrics)};
     SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
     metrics.lfMessageFont.lfHeight = MulDiv(metrics.lfMessageFont.lfHeight, app.dpi, system_dpi);
@@ -758,7 +760,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     type.hCursor = LoadCursorW(nullptr, IDC_ARROW); type.hbrBackground = HBRUSH(COLOR_BTNFACE+1);
     type.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     RegisterClassW(&type);
-    RECT size{0, 0, MulDiv(520, app.dpi, 96), MulDiv(922, app.dpi, 96)};
+    RECT size{0, 0, MulDiv(520, app.dpi, 96), MulDiv(946, app.dpi, 96)};
     AdjustWindowRect(&size, style, FALSE);
     const int width = size.right-size.left, height = size.bottom-size.top;
     app.window = CreateWindowExW(0, type.lpszClassName, L"X4 Native VR", style, work.left+std::max(0, int(work.right-work.left-width)/2),

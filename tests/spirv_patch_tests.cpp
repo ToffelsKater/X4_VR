@@ -30,7 +30,7 @@ void gpu_tests() {
     Gpu gpu;
     const float eye[2]{-0.032f, 0.032f};
     x4vr::SpirvPatchOptions options;
-    options.eye_x[0] = eye[0]; options.eye_x[1] = eye[1]; options.bindless_half = table_size/2;
+    options.eye_x[0] = eye[0]; options.eye_x[1] = eye[1]; options.bindless_half = table_size/2; options.nearest = 0.5f;
     auto centred = options; centred.eye_x[0] = centred.eye_x[1] = 0;
     const auto patch = [](const Words& words, const x4vr::SpirvPatchOptions& o) {
         auto r = x4vr::patch_spirv(words, o);

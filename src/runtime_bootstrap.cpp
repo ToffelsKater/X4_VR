@@ -324,6 +324,7 @@ StereoSettings read_settings() {
         else if (key == "external_vr") next.external_vr = value != 0;
         else if (key == "external_distance") next.external_distance = static_cast<float>(value);
         else if (key == "hud_fixed") next.hud_fixed = value != 0;
+        else if (key == "hud_layers") next.hud_layers = static_cast<int>(value);
         else if (key == "shared_pose") next.shared_pose = value != 0;
         else if (key == "cursor") next.cursor = static_cast<int>(value);
         else if (key == "cursor_distance") next.cursor_distance = static_cast<float>(value);
@@ -333,6 +334,8 @@ StereoSettings read_settings() {
         else if (key == "eye_at_use") next.eye_at_use = value != 0;
         else if (key == "half_xor_use") next.half_xor_use = static_cast<int>(value);
         else if (key == "walk_at_use") next.walk_at_use = value != 0;
+        else if (key == "walk_pitch_lock") next.walk_pitch_lock = value != 0;
+        else if (key == "stereo_near") next.stereo_near = static_cast<float>(value);
         else if (key == "half_xor_walk") next.half_xor_walk = static_cast<int>(value);
         else if (key == "delay_walk") next.delay_walk = static_cast<int>(value);
         else if (key == "valve_bounds") next.valve_bounds = value != 0;

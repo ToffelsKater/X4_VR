@@ -124,6 +124,8 @@ struct StereoSettings { bool stereo = true; int delay = 2, recenter = 0; float i
     // so the eye there is half ^ 0 and the reprojection pose is found with delay 1 (delay 2
     // submitted a pose two frames old: stutter when turning the head).
     bool walk_at_use = true; int half_xor_walk = 0, delay_walk = 1;
+    // On foot the mouse turns the view sideways only: pitch comes from the headset (user request 2026-12-13).
+    bool walk_pitch_lock = true;
     float synth_rate = 0; std::array<float, 6> synth_base{}, synth_alt{};
     // Theater mode (flat game image on a virtual screen): 0 off, 1 while X4 shows a fullscreen
     // menu or sends no head poses, 2 always. Screen distance and width in metres.
@@ -138,6 +140,10 @@ struct StereoSettings { bool stereo = true; int delay = 2, recenter = 0; float i
     // the wider scene, so it moved against head turns (issue #19); its camera gets the scene's
     // projection (FreeTrack client, hud_camera_update).
     bool hud_fixed = false;
+    // Which of X4's UI presentations hud_fixed corrects, one bit each in the order of hud_layer_names
+    // (freetrack_client.cpp). Default: crosshair, monitors, dialogmenu, widgets, infobar ("Game paused";
+    // measured 2026-12-13: 1.5x too much motion without, 1.0x with). Live.
+    int hud_layers = 47;
     // One head pose per eye pair, for SteamVR's streaming link (Steam Link, Steam Frame), which
     // reprojects both eyes with the left eye's pose (issue #4). X4 builds the right eye from the
     // left eye's head pose, and the submission thread pairs images with equal poses. The eye that
@@ -152,7 +158,10 @@ struct StereoSettings { bool stereo = true; int delay = 2, recenter = 0; float i
     int turn_comp = 1;
     // stereo=2, experimental (docs/MULTIVIEW_PLAN.md): the Vulkan layer draws both eyes from every X4
     // frame. stereo is false then: one head-centre pose per frame. Read when X4 creates its device.
-    bool multiview = false; };
+    bool multiview = false;
+    // Native stereo: anything nearer than this many metres keeps this distance's eye offset. X4 puts the
+    // interaction menu 0.19 m from the eyes (measured 2026-12-13). Read when X4 starts; 0 = off.
+    float stereo_near = 0.5f; };
 StereoSettings stereo_settings(); // cached; a background thread re-reads stereo.txt every 500 ms
 // Layer, when X4's device exists: whether it draws both eyes per frame. From then on stereo_settings()
 // reports that mode whatever stereo.txt says; stereo=2 without it means alternate eyes.
