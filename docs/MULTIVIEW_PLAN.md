@@ -490,6 +490,20 @@ Run: SteamVR on, FreeTrack path set to `build-next`, then
   images recreated), alt-tab.
 - **Gate:** no `Submit failed`; headset checklist (ask first).
 
+**Done 2026-12-13 (c834e23).** The user checked every item in the headset: all good. Log of the
+last run: 0 `Submit failed`, the swapchain recreated once (resolution change), no refused shaders.
+Found and fixed on the way:
+- The launcher overwrote `stereo=2` with 0/1: it has a *Native stereo* mode now.
+- X4 puts the interaction menu 0.19 m from the eyes (measured eye offset 450 px). `stereo_near`
+  (0.5 m) caps the offset of anything nearer; the cursor floats no farther than that, or it
+  looked both in front of and behind the menu.
+- The interaction menu (`widget_fullscreen`) and the "Game paused" text (`infobar4`) moved
+  against the head, 1.5x, like the HUD in issue #19. `hud_fixed` covers them now (`hud_layers`),
+  except while a fullscreen menu shows (the main menu layout broke). Measured with synthetic
+  turns: menu 1.01x/0.97x, text 0.97x/1.00x of the world's motion.
+- Also added on request: `walk_pitch_lock` (on foot the mouse turns sideways only) and Ctrl+F10
+  (hold the cursor in the middle of the screen).
+
 ### Stage 5: cost and settings (S-M)
 
 **A-B-A runs** with X4 focused, in the cockpit scene used for the comm-camera numbers (77.2 fps
