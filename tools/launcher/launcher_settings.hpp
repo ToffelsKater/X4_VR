@@ -117,7 +117,9 @@ struct Check {
     std::vector<std::pair<std::string, std::string>> fix; // key/value pairs that make it pass
 };
 // VR requirements from README "In-game settings". width/height 0 = resolution not checked.
-inline std::vector<Check> check_x4(const std::string& xml, int width, int height) {
+// native: stereo=2 also needs X4's screen-space and compute effects off (README "Native stereo";
+// the layer draws them for one eye only).
+inline std::vector<Check> check_x4(const std::string& xml, int width, int height, bool native = false) {
     std::vector<Check> checks;
     const auto value = [&](const std::string& key) { std::string v; return xml_value(xml, key, v) ? v : std::string("(missing)"); };
     // absent_ok: the setting doesn't exist in older X4 versions, so it can't be on there.
@@ -145,8 +147,14 @@ inline std::vector<Check> check_x4(const std::string& xml, int width, int height
     checks.push_back({"Frame rate limit off", true, limited != "true",
                       limited == "true" ? value("frameratetarget")+" fps" : limited, {{"frameratelimit", "false"}}});
     equals("OpenTrack (FreeTrack) support on", "enableopentrack", "true", true);
-    equals("Chromatic aberration off", "chromaticaberration", "false", false);
-    equals("Distortion off", "distortion", "false", false);
+    equals("Chromatic aberration off", "chromaticaberration", "false", native);
+    equals("Distortion off", "distortion", "false", native);
+    if (native) {
+        equals("Native stereo: DLSS off", "dlss", "false", true, true);
+        equals("Native stereo: SSAO off", "ssao", "0", true, true);
+        equals("Native stereo: screen space reflections off", "ssr", "false", true, true);
+        equals("Native stereo: volumetric fog off", "volumetric", "0", true, true);
+    }
     if (width > 0 && height > 0) {
         const auto w = value("res_width"), h = value("res_height");
         checks.push_back({"Resolution "+std::to_string(width)+"x"+std::to_string(height), true,

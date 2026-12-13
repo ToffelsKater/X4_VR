@@ -235,7 +235,7 @@ std::vector<Check> x4_checks(std::string& xml, fs::path& path) {
     path = x4_config();
     xml = path.empty() ? std::string() : read_file(path);
     return xml.empty() ? std::vector<Check>{} : check_x4(xml, std::atoi(get(app.profile, "x4_width", "0").c_str()),
-                                                          std::atoi(get(app.profile, "x4_height", "0").c_str()));
+                                                          std::atoi(get(app.profile, "x4_height", "0").c_str()), get(app.profile, "stereo", "1") == "2");
 }
 void fix_x4_settings() {
     if (running(L"X4.exe")) { MessageBoxW(app.window, L"Close X4 first: it rewrites config.xml when it exits.", L"X4 VR", MB_ICONWARNING); return; }
@@ -597,6 +597,8 @@ void refresh_status() {
     EnableWindow(app.controls[HudRemove], !x4 && !hud.empty());
     CheckDlgButton(app.window, SeatBox, seat_installed() ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(app.controls[SeatBox], !x4);
+    // Native stereo draws both eyes from one pose already; shared_pose only pairs alternating eyes.
+    EnableWindow(app.controls[SharedBox], get(app.profile, "stereo", "1") != "2");
 }
 
 // ---- window ----
