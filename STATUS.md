@@ -181,6 +181,17 @@ Eye dump: create `reports/captures/dump.txt`, which writes `eye-0.raw`, `eye-1.r
   remain. Needs GPU headroom (lower resolution/settings) before it is usable.
 - Eye images come from the swapchain. At 4K via DSR they reach ~86% of the Aero's native
   pixel density; each eye uses ~70% of the frame width. HUD is part of the image.
+- **Idea (user request, 2026-12-14): X4 resolution from the headset on Windows, no DSR/VSR.**
+  Today players must enable DSR (NVIDIA) or VSR (AMD) and pick a large fullscreen mode, because
+  Windows X4 only offers the display modes Windows lists. Linux already does this automatically
+  (`tools/linux/x4vr_cli.cpp`, `wanted_resolution`: SteamVR's recommended size, smallest common
+  16:9 mode at least that large, X4 in a window of that size). Possible Windows route, untested:
+  in the multiview layer, report a larger surface extent from
+  `vkGetPhysicalDeviceSurfaceCapabilitiesKHR` and resize X4's window to match, so X4 sizes its
+  swapchain and render targets for the headset (`GetRecommendedRenderTargetSize`, already read in
+  `src/session.cpp`). Risks: mouse and UI hit-testing use the window size; a window larger than
+  the desktop may be clamped by Windows; the monitor view needs a downscaled present. First check
+  whether Windows X4 in windowed mode accepts a custom size larger than the desktop.
 - X4's max FOV (tan 0.8675 vertical) leaves a black band at the bottom (the Aero needs 1.116).
 - Needs the launcher (PATH to `build/Release`, Vulkan layer env). A normal Steam launch
   would fail to load `x4_openvr.dll` dependencies.
