@@ -31,6 +31,14 @@ body when publishing, then clear this file.
   line up in the right eye on foot. Before, they sat beside the object.
 - A full-screen depth pass that X4 drew for the left eye only is now drawn for both eyes.
 
+### Launcher
+
+- New "Graphics settings..." button under X4 settings: set X4's resolution, DLSS, anti-aliasing,
+  shadows, ambient occlusion, glow, textures, level of detail, effect distance, reflections, fog,
+  parallax mapping and environment reflections before you start the game. The choices are the
+  ones X4's own options menu offers. In native stereo the effects X4 would draw for one eye only
+  stay off. Saving backs up config.xml first; X4 must be closed.
+
 ### Loading screen
 
 - With SteamVR, X4's loading screen stayed black in the headset. While X4 loads, the screen in

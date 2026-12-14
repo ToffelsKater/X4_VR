@@ -31,7 +31,7 @@ using namespace x4vr::launcher;
 namespace {
 enum Id { ProfileBox = 100, SaveButton, DeleteButton, ModeAlternate, ModePair, ModeMono, ModeNative, ScaleBar, ScaleText,
           PredictBar, PredictText, AsyncBox, ExternalBox, SharedBox, RecenterButton, RuntimeBox, WidthEdit, HeightEdit, ChecksText, FixButton, StatusText, PlayButton, TrackerButton,
-          HudEdit, HudApply, HudRemove, HudText, SeatBox, ReportButton, ScreenDistanceEdit, ScreenWidthEdit, PanelEdit, HudFixedBox, FootEdit };
+          HudEdit, HudApply, HudRemove, HudText, SeatBox, ReportButton, ScreenDistanceEdit, ScreenWidthEdit, PanelEdit, HudFixedBox, FootEdit, GraphicsButton };
 constexpr const wchar_t* project_url = L"https://github.com/ToffelsKater/X4_VR";
 
 struct App {
@@ -239,17 +239,23 @@ std::vector<Check> x4_checks(std::string& xml, fs::path& path) {
     return xml.empty() ? std::vector<Check>{} : check_x4(xml, std::atoi(get(app.profile, "x4_width", "0").c_str()),
                                                           std::atoi(get(app.profile, "x4_height", "0").c_str()), get(app.profile, "stereo", "1") == "2");
 }
+// Backs up config.xml next to itself, then writes it. Returns the backup, or empty after an error message.
+fs::path write_x4_config(HWND owner, const fs::path& path, const std::string& xml) {
+    SYSTEMTIME now; GetLocalTime(&now);
+    wchar_t stamp[32]; swprintf_s(stamp, L".bak-%04d%02d%02d-%02d%02d%02d", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    const auto backup = fs::path(path).concat(stamp);
+    std::error_code error;
+    fs::copy_file(path, backup, fs::copy_options::overwrite_existing, error);
+    if (error || !write_file(path, xml)) { MessageBoxW(owner, L"Could not update config.xml.", L"X4 VR", MB_ICONERROR); return {}; }
+    return backup;
+}
 void fix_x4_settings() {
     if (running(L"X4.exe")) { MessageBoxW(app.window, L"Close X4 first: it rewrites config.xml when it exits.", L"X4 VR", MB_ICONWARNING); return; }
     std::string xml; fs::path path;
     const auto checks = x4_checks(xml, path);
     if (xml.empty()) { MessageBoxW(app.window, L"X4's config.xml was not found under Documents\\Egosoft\\X4.", L"X4 VR", MB_ICONWARNING); return; }
-    SYSTEMTIME now; GetLocalTime(&now);
-    wchar_t stamp[32]; swprintf_s(stamp, L".bak-%04d%02d%02d-%02d%02d%02d", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-    std::error_code error;
-    fs::copy_file(path, fs::path(path).concat(stamp), error);
-    if (error || !write_file(path, fix_x4(xml, checks))) { MessageBoxW(app.window, L"Could not update config.xml.", L"X4 VR", MB_ICONERROR); return; }
-    MessageBoxW(app.window, (L"X4 settings updated.\nBackup: "+fs::path(path).concat(stamp).wstring()).c_str(), L"X4 VR", MB_ICONINFORMATION);
+    if (const auto backup = write_x4_config(app.window, path, fix_x4(xml, checks)); !backup.empty())
+        MessageBoxW(app.window, (L"X4 settings updated.\nBackup: "+backup.wstring()).c_str(), L"X4 VR", MB_ICONINFORMATION);
 }
 
 // ---- HUD distance mod: extensions\x4vr_hud, generated from the game's own files (hud_mod.hpp) ----
@@ -684,6 +690,7 @@ void refresh_status() {
     else if (!failing) lines = "\xE2\x9C\x93 All X4 settings match VR requirements.";
     SetWindowTextW(app.controls[ChecksText], widen(lines).c_str());
     EnableWindow(app.controls[FixButton], failing && !x4);
+    EnableWindow(app.controls[GraphicsButton], !x4 && !xml.empty());
     EnableWindow(app.controls[PlayButton], !x4 && !app.game && missing.empty());
     EnableWindow(app.controls[TrackerButton], !tracker);
 
@@ -704,13 +711,132 @@ void refresh_status() {
 }
 
 // ---- window ----
-HWND add(const wchar_t* type, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
+HWND add(const wchar_t* type, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, HWND parent = nullptr) {
     const auto scale = [](int v) { return MulDiv(v, app.dpi, 96); };
     const auto control = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, scale(x), scale(y), scale(w), scale(h),
-                                         app.window, HMENU(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr);
+                                         parent ? parent : app.window, HMENU(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr);
     SendMessageW(control, WM_SETFONT, WPARAM(app.font), TRUE);
-    if (id) app.controls[id] = control;
+    if (id && !parent) app.controls[id] = control;
     return control;
+}
+
+// ---- X4 graphics settings window: config.xml values from X4's own options menu, before the game starts ----
+struct Graphics {
+    HWND window{}, resolution{};
+    std::vector<HWND> boxes; // one per gfx_options() entry; item data = choice index, -1 = keep the current value
+    std::vector<std::pair<int, int>> modes;
+    bool done = false;
+} graphics;
+int picked(HWND box) { const auto i = SendMessageW(box, CB_GETCURSEL, 0, 0); return i < 0 ? -1 : int(SendMessageW(box, CB_GETITEMDATA, i, 0)); }
+void graphics_dlss_changed() { EnableWindow(graphics.boxes[1], picked(graphics.boxes[0]) == 0); } // X4: AA only without DLSS
+bool save_graphics() {
+    if (running(L"X4.exe")) { MessageBoxW(graphics.window, L"Close X4 first: it rewrites config.xml when it exits.", L"X4 VR", MB_ICONWARNING); return false; }
+    const auto path = x4_config();
+    const auto xml = path.empty() ? std::string() : read_file(path);
+    if (xml.empty()) { MessageBoxW(graphics.window, L"X4's config.xml was not found under Documents\\Egosoft\\X4.", L"X4 VR", MB_ICONWARNING); return false; }
+    std::vector<int> choices;
+    for (const auto box : graphics.boxes) choices.push_back(IsWindowEnabled(box) || box != graphics.boxes[1] ? picked(box) : -1);
+    const auto mode = SendMessageW(graphics.resolution, CB_GETCURSEL, 0, 0);
+    const auto [width, height] = mode < 0 ? std::pair{0, 0} : graphics.modes[size_t(mode)];
+    const auto changed = gfx_apply(xml, choices, width, height);
+    if (changed != xml && write_x4_config(graphics.window, path, changed).empty()) return false;
+    // The resolution check follows the new resolution, unless the profile doesn't check it (0).
+    if (width > 0 && std::atoi(get(app.profile, "x4_width", "0").c_str()) > 0) {
+        SetWindowTextW(app.controls[WidthEdit], std::to_wstring(width).c_str());
+        SetWindowTextW(app.controls[HeightEdit], std::to_wstring(height).c_str());
+    }
+    return true;
+}
+LRESULT CALLBACK graphics_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
+    switch (message) {
+    case WM_COMMAND:
+        if (LOWORD(w) == IDOK) { if (save_graphics()) DestroyWindow(window); }
+        else if (LOWORD(w) == IDCANCEL) DestroyWindow(window);
+        else if (!graphics.boxes.empty() && HWND(l) == graphics.boxes[0] && HIWORD(w) == CBN_SELCHANGE) graphics_dlss_changed();
+        return 0;
+    case WM_CLOSE: DestroyWindow(window); return 0;
+    case WM_DESTROY: graphics.done = true; return 0;
+    }
+    return DefWindowProcW(window, message, w, l);
+}
+void graphics_settings() {
+    const auto path = x4_config();
+    const auto xml = path.empty() ? std::string() : read_file(path);
+    if (xml.empty()) { MessageBoxW(app.window, L"X4's config.xml was not found under Documents\\Egosoft\\X4 (start X4 once).", L"X4 VR", MB_ICONWARNING); return; }
+    static const bool registered = [] {
+        WNDCLASSW type{};
+        type.lpfnWndProc = graphics_proc; type.hInstance = GetModuleHandleW(nullptr); type.lpszClassName = L"X4VRGraphics";
+        type.hCursor = LoadCursorW(nullptr, IDC_ARROW); type.hbrBackground = HBRUSH(COLOR_BTNFACE+1);
+        return RegisterClassW(&type) != 0;
+    }();
+    (void)registered;
+    const auto& options = gfx_options();
+    const int rows = int(options.size())+1, height = 16+rows*30+96;
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    RECT size{0, 0, MulDiv(440, app.dpi, 96), MulDiv(height, app.dpi, 96)}, main{};
+    AdjustWindowRect(&size, style, FALSE);
+    GetWindowRect(app.window, &main);
+    graphics = {};
+    graphics.window = CreateWindowExW(0, L"X4VRGraphics", L"X4 graphics settings", style,
+                                      main.left+std::max(0L, (main.right-main.left-(size.right-size.left))/2), main.top+MulDiv(60, app.dpi, 96),
+                                      size.right-size.left, size.bottom-size.top, app.window, nullptr, GetModuleHandleW(nullptr), nullptr);
+    const auto window = graphics.window;
+    const bool native = get(app.profile, "stereo", "1") == "2";
+
+    // Resolution: the display modes Windows lists (DSR/VSR modes included), as X4's menu does.
+    std::string value;
+    const int now_w = xml_value(xml, "res_width", value) ? std::atoi(value.c_str()) : 0, now_h = xml_value(xml, "res_height", value) ? std::atoi(value.c_str()) : 0;
+    DEVMODEW mode{}; mode.dmSize = sizeof(mode);
+    for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &mode); ++i) graphics.modes.emplace_back(int(mode.dmPelsWidth), int(mode.dmPelsHeight));
+    if (now_w > 0 && now_h > 0) graphics.modes.emplace_back(now_w, now_h);
+    std::sort(graphics.modes.begin(), graphics.modes.end());
+    graphics.modes.erase(std::unique(graphics.modes.begin(), graphics.modes.end()), graphics.modes.end());
+    add(L"STATIC", L"Resolution", 0, 16, 20, 200, 20, 0, window);
+    graphics.resolution = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 220, 16, 204, 300, 0, window);
+    for (const auto& [w, h] : graphics.modes) SendMessageW(graphics.resolution, CB_ADDSTRING, 0, LPARAM((std::to_wstring(w)+L" x "+std::to_wstring(h)).c_str()));
+    const auto current_mode = std::find(graphics.modes.begin(), graphics.modes.end(), std::pair{now_w, now_h});
+    SendMessageW(graphics.resolution, CB_SETCURSEL, current_mode == graphics.modes.end() ? WPARAM(-1) : WPARAM(current_mode-graphics.modes.begin()), 0);
+
+    for (size_t i = 0; i < options.size(); ++i) {
+        const auto& option = options[i];
+        const int y = 16+int(i+1)*30;
+        const bool forced = native && option.native_off;
+        add(L"STATIC", widen(option.label+(forced ? " *" : "")).c_str(), 0, 16, y+4, 200, 20, 0, window);
+        const auto box = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 220, y, 204, 300, 0, window);
+        for (size_t c = 0; c < option.choices.size(); ++c) {
+            const auto item = SendMessageW(box, CB_ADDSTRING, 0, LPARAM(widen(option.choices[c].text).c_str()));
+            SendMessageW(box, CB_SETITEMDATA, item, LPARAM(c));
+        }
+        const int current = gfx_current(xml, option);
+        if (current < 0) { // a value X4's menu doesn't list: keep it unless another is picked
+            std::string shown;
+            for (const auto& [key, want] : option.choices[0].values) if (xml_value(xml, key, value)) shown += (shown.empty() ? "" : ", ")+value;
+            const auto item = SendMessageW(box, CB_ADDSTRING, 0, LPARAM(widen("Keep current ("+shown+")").c_str()));
+            SendMessageW(box, CB_SETITEMDATA, item, LPARAM(-1));
+        }
+        SendMessageW(box, CB_SETCURSEL, forced ? 0 : current < 0 ? WPARAM(option.choices.size()) : WPARAM(current), 0);
+        if (forced) EnableWindow(box, FALSE);
+        graphics.boxes.push_back(box);
+    }
+    graphics_dlss_changed();
+    const int note = 16+rows*30+4;
+    add(L"STATIC", native ? L"* Off in native stereo: X4 would draw it for one eye only. Saving backs up config.xml; X4 uses it at its next start."
+                          : L"Saving backs up config.xml; X4 uses it at its next start. Display mode, FOV and VSync stay as VR needs them.",
+        0, 16, note, 408, 40, 0, window);
+    add(L"BUTTON", L"Save", BS_DEFPUSHBUTTON | WS_TABSTOP, 220, note+50, 98, 28, IDOK, window);
+    add(L"BUTTON", L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, 326, note+50, 98, 28, IDCANCEL, window);
+    ShowWindow(window, SW_SHOW);
+
+    EnableWindow(app.window, FALSE); // modal
+    MSG message;
+    while (!graphics.done) {
+        const auto got = GetMessageW(&message, nullptr, 0, 0);
+        if (got <= 0) { if (got == 0) PostQuitMessage(int(message.wParam)); break; }
+        if (IsDialogMessageW(window, &message)) continue;
+        TranslateMessage(&message); DispatchMessageW(&message);
+    }
+    EnableWindow(app.window, TRUE);
+    SetForegroundWindow(app.window);
 }
 void create_controls() {
     add(L"STATIC", L"Profile", 0, 16, 18, 60, 20, 0);
@@ -749,7 +875,8 @@ void create_controls() {
     add(L"STATIC", L"(0 = don't check)", 0, 268, 450, 230, 20, 0);
     add(L"STATIC", L"", 0, 28, 478, 470, 80, ChecksText);
     add(L"BUTTON", L"Fix X4 settings", BS_PUSHBUTTON | WS_TABSTOP, 28, 562, 180, 26, FixButton);
-    add(L"STATIC", L"Backs up config.xml; X4 must be closed", 0, 216, 566, 284, 20, 0);
+    add(L"BUTTON", L"Graphics settings...", BS_PUSHBUTTON | WS_TABSTOP, 216, 562, 150, 26, GraphicsButton);
+    add(L"STATIC", L"X4 must be closed", 0, 374, 566, 126, 20, 0);
     add(L"BUTTON", L"HUD distance (X4 extension, applies at the next start)", BS_GROUPBOX, 16, 604, 488, 76, 0);
     add(L"STATIC", L"Factor", 0, 28, 628, 44, 20, 0);
     add(L"EDIT", L"2.5", WS_BORDER | WS_TABSTOP, 74, 625, 40, 24, HudEdit);
@@ -809,6 +936,8 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
             apply_live(1);
         } else if (id == FixButton) {
             fix_x4_settings(); refresh_status();
+        } else if (id == GraphicsButton) {
+            graphics_settings(); refresh_status();
         } else if (id == TrackerButton) {
             fix_freetrack_path(); refresh_status();
         } else if (id == PlayButton) {

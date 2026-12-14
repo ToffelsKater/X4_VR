@@ -168,6 +168,76 @@ inline std::string fix_x4(std::string xml, const std::vector<Check>& checks) {
     return xml;
 }
 
+// X4's graphics options as its own options menu offers them (ui/addons/ego_gameoptions/gameoptions.lua,
+// X4 9.00), without the ones VR needs fixed (display mode, FOV, VSync, frame generation, FSR, TAA).
+// Each choice is the config.xml values it stands for.
+using Values = std::vector<std::pair<std::string, std::string>>;
+struct GfxChoice { std::string text; Values values; };
+struct GfxOption {
+    std::string label;
+    std::vector<GfxChoice> choices;
+    bool native_off = false; // native stereo draws it for one eye only: the first choice (off) there
+};
+inline const std::vector<GfxOption>& gfx_options() {
+    const auto levels = [](const char* key, std::vector<const char*> texts, bool numbered) {
+        std::vector<GfxChoice> out;
+        static const char* names[] = {"none", "low", "medium", "high"};
+        for (size_t i = 0; i < texts.size(); ++i) out.push_back({texts[i], {{key, numbered ? std::to_string(i) : names[i]}}});
+        return out;
+    };
+    const auto share = [](const char* key) {
+        std::vector<GfxChoice> out;
+        for (const auto* v : {"0.25", "0.50", "0.75", "1.00"}) out.push_back({std::to_string(int(std::atof(v)*100))+" %", {{key, v}}});
+        return out;
+    };
+    static const std::vector<GfxOption> options{
+        // DLSS does its own anti-aliasing; X4 greys out its AA option while a DLSS mode is on.
+        {"DLSS", {{"Off", {{"dlss", "false"}, {"dlssmode", "off"}}}, {"Auto", {{"dlss", "true"}, {"dlssmode", "auto"}}},
+                  {"Quality", {{"dlss", "true"}, {"dlssmode", "quality"}}}, {"Balanced", {{"dlss", "true"}, {"dlssmode", "balanced"}}},
+                  {"Performance", {{"dlss", "true"}, {"dlssmode", "performance"}}},
+                  {"Ultra Performance", {{"dlss", "true"}, {"dlssmode", "ultra_performance"}}},
+                  {"DLAA (anti-aliasing only)", {{"dlss", "true"}, {"dlssmode", "dlaa"}}}}},
+        {"Anti-aliasing", {{"Off", {{"antialiasing", "none"}}}, {"FXAA low", {{"antialiasing", "fxaa_low"}}},
+                           {"FXAA medium", {{"antialiasing", "fxaa_medium"}}}, {"FXAA high", {{"antialiasing", "fxaa_high"}}},
+                           {"MSAA 2x", {{"antialiasing", "msaa_2x"}}}, {"MSAA 4x", {{"antialiasing", "msaa_4x"}}},
+                           {"MSAA 8x", {{"antialiasing", "msaa_8x"}}}, {"MSAA 16x", {{"antialiasing", "msaa_16x"}}},
+                           {"SSAA 2x", {{"antialiasing", "ssaa_2x"}}}, {"SSAA 4x", {{"antialiasing", "ssaa_4x"}}}}},
+        {"Shadows", levels("shadows", {"Off", "Low", "High", "Ultra"}, true)},
+        {"Soft shadows", {{"Off", {{"softshadows", "false"}}}, {"On", {{"softshadows", "true"}}}}},
+        {"Ambient occlusion (SSAO)", levels("ssao", {"Off", "Low", "Medium", "High", "Ultra"}, true), true},
+        {"Glow", levels("glow", {"Off", "Low", "Medium", "High"}, true)},
+        {"Texture quality", {{"Low", {{"texturequality", "low"}}}, {"Medium", {{"texturequality", "medium"}}}, {"High", {{"texturequality", "high"}}}}},
+        {"Level of detail", share("lodfactor")},
+        {"Effect distance", share("effectdistance")},
+        {"Screen space reflections", {{"Off", {{"ssr", "false"}}}, {"Low", {{"ssr", "true"}, {"ssrquality", "low"}}},
+                                      {"Medium", {{"ssr", "true"}, {"ssrquality", "medium"}}}}, true},
+        {"Volumetric fog", levels("volumetric", {"Off", "Low", "Medium", "High"}, true), true},
+        {"Parallax occlusion mapping", levels("pom", {"Off", "Low", "Medium", "High"}, false)},
+        {"Environment reflections", levels("envmapprobes", {"Off", "Low", "Medium", "High"}, false)},
+    };
+    return options;
+}
+// The choice config.xml holds now, or -1 (a value X4's menu doesn't offer, such as a LOD of 83 %).
+inline int gfx_current(const std::string& xml, const GfxOption& option) {
+    for (size_t i = 0; i < option.choices.size(); ++i) {
+        bool all = true;
+        for (const auto& [key, want] : option.choices[i].values) { std::string v; all = all && xml_value(xml, key, v) && v == want; }
+        if (all) return int(i);
+    }
+    return -1;
+}
+// picked: one index per gfx_options() entry, -1 = leave as is. Any change makes X4's preset "custom".
+inline std::string gfx_apply(std::string xml, const std::vector<int>& picked, int width, int height) {
+    const auto& options = gfx_options();
+    const auto before = xml;
+    for (size_t i = 0; i < options.size() && i < picked.size(); ++i)
+        if (picked[i] >= 0 && picked[i] != gfx_current(xml, options[i]))
+            for (const auto& [key, value] : options[i].choices.at(size_t(picked[i])).values) xml = xml_set(xml, key, value);
+    if (width > 0 && height > 0) { xml = xml_set(xml, "res_width", std::to_string(width)); xml = xml_set(xml, "res_height", std::to_string(height)); }
+    if (xml != before) xml = xml_set(xml, "gfxquality", "0");
+    return xml;
+}
+
 // Last line of pair_stats.txt: "tick submits stale_L stale_R late failed fallback ...".
 struct Stats { int fps, late, repeated; };
 inline bool parse_stats_line(const std::string& line, Stats& stats) {

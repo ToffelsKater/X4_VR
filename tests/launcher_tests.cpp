@@ -2,6 +2,7 @@
 // HUD distance mod rewriting.
 #include "../tools/launcher/launcher_settings.hpp"
 #include "../tools/launcher/hud_mod.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -60,6 +61,40 @@ int main() {
     CHECK(failing(check_x4(xml_set(xml_set(fixed, "dlss", "true"), "dlssmode", "dlaa"), 2560, 1440, true)) == 0); // DLSS/DLAA per eye
     CHECK(failing(check_x4(fix_x4(effects, native), 2560, 1440, true)) == 0);
     CHECK(failing(check_x4(fixed, 2560, 1440, true)) == 0); // keys missing (older X4): nothing to turn off
+    { // Graphics settings window: X4's own menu values, only what changed is written, then the preset is "custom".
+        const auto& gfx = gfx_options();
+        const std::vector<int> keep(gfx.size(), -1);
+        CHECK(gfx_apply(fixed, keep, 0, 0) == fixed); // nothing picked: config.xml untouched
+        CHECK(gfx_current(fixed, gfx[0]) == 0); // DLSS off
+        std::vector<int> unchanged;
+        for (const auto& option : gfx) unchanged.push_back(gfx_current(fixed, option));
+        CHECK(gfx_apply(fixed, unchanged, 0, 0) == fixed); // the shown choices saved again: no change, preset kept
+        auto picks = keep;
+        picks[0] = 2; // DLSS Quality
+        const auto dlss = gfx_apply(fixed, picks, 3840, 2160);
+        std::string value_;
+        CHECK(xml_value(dlss, "dlss", value_) && value_ == "true" && xml_value(dlss, "dlssmode", value_) && value_ == "quality");
+        CHECK(xml_value(dlss, "res_width", value_) && value_ == "3840" && xml_value(dlss, "res_height", value_) && value_ == "2160");
+        CHECK(xml_value(dlss, "gfxquality", value_) && value_ == "0");
+        CHECK(gfx_current(dlss, gfx[0]) == 2 && failing(check_x4(dlss, 3840, 2160)) == 0);
+        const auto lod = std::find_if(gfx.begin(), gfx.end(), [](const GfxOption& o) { return o.label == "Level of detail"; });
+        CHECK(gfx_current(xml_set(fixed, "lodfactor", "0.83"), *lod) == -1); // not a menu value: the window offers "Keep current"
+        CHECK(gfx_current(xml_set(fixed, "lodfactor", "0.50"), *lod) == 1);
+        const auto ssr = std::find_if(gfx.begin(), gfx.end(), [](const GfxOption& o) { return o.label == "Screen space reflections"; });
+        CHECK(ssr->native_off && gfx_current(xml_set(xml_set(fixed, "ssr", "false"), "ssrquality", "medium"), *ssr) == 0); // off whatever the quality
+        for (const auto& option : gfx) { // every choice is told apart from every other
+            for (size_t c = 0; c < option.choices.size(); ++c) {
+                auto set_all = fixed;
+                for (const auto& [key, value] : option.choices[c].values) set_all = xml_set(set_all, key, value);
+                CHECK(gfx_current(set_all, option) == int(c));
+            }
+        }
+        for (const auto& option : gfx) if (option.native_off) { // their first choice passes the native stereo check
+            auto off = fixed;
+            for (const auto& [key, value] : option.choices[0].values) off = xml_set(off, key, value);
+            CHECK(failing(check_x4(off, 2560, 1440, true)) == 0);
+        }
+    }
     std::string without_fsr = fixed;
     without_fsr.erase(without_fsr.find("  <fsr3g>"), std::string("  <fsr3g>off</fsr3g>\n").size());
     CHECK(failing(check_x4(without_fsr, 2560, 1440)) == 0); // X4 8.00 has no FSR frame generation setting
