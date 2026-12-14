@@ -16,6 +16,9 @@ struct SpirvPatch {
     std::string refused;               // why the module could not be patched; empty = usable
     bool world = false;                // the vertex stage projects with one of X4's matrices
     uint32_t positions = 0, lights = 0, directions = 0, bindless = 0; // patched places (directions: left alone)
+    uint32_t cameras = 0;              // camera blocks added to read the real projection (shaders without one)
+    uint32_t motions = 0;              // last frame's clip positions (motion vectors) moved with the eye
+    uint32_t motion_missed = 0;        // 1: reads last frame's matrix, but no output was recognised to move
 };
 SpirvPatch patch_spirv(const std::vector<uint32_t>& words, const SpirvPatchOptions& options);
 }

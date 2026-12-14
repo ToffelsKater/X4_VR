@@ -263,7 +263,8 @@ next time X4 starts and needs these X4 graphics options, or the right eye shows 
 | Option | Setting |
 | --- | --- |
 | Anti-aliasing | Off or a non-temporal one (FXAA, MSAA) |
-| Upscaling, DLSS, DLSS frame generation, FSR 3 frame generation | Off |
+| DLSS (upscaling or DLAA) | Your choice: each eye gets its own DLSS history |
+| Other upscaling, DLSS frame generation, FSR 3 frame generation | Off |
 | SSAO, screen space reflections, volumetric fog | Off |
 | Chromatic aberration, distortion | Off |
 

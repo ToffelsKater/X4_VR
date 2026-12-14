@@ -43,7 +43,7 @@ Options options;
 std::atomic_bool running{};
 thread_local int bypassed = 0;
 
-struct Image { VkDeviceMemory memory{}; bool swapchain{}; VkMemoryRequirements plain{}; VkExtent3D extent{}; }; // an image the layer gave a second layer; plain: what it needs without
+struct Image { VkDeviceMemory memory{}; bool swapchain{}; VkMemoryRequirements plain{}; VkExtent3D extent{}; VkImageUsageFlags usage{}; }; // an image the layer gave a second layer; plain: what it needs without
 struct Twins { VkImageView right{}, both{}; };                // of X4's view: layer 1, and both layers
 struct Module { std::shared_ptr<const std::vector<uint32_t>> words; VkShaderModule patched{}; bool tried{}; };
 struct Table { uint32_t half{}; uint32_t bindings{}; };       // a bindless set: bit mask of its table bindings
@@ -99,7 +99,7 @@ VkResult allocate(const VkMemoryRequirements& need, VkMemoryPropertyFlags flags,
 // its texture loader sizes the upload buffer by it (9.00, 0x1031943), so a smaller number crashes it.
 // ponytail: X4's own reservation for the plain image stays unused, about 600 MiB at 3840x2160
 VkResult create_doubled(const VkImageCreateInfo& info, bool swapchain, VkImage* out) {
-    Image image{VK_NULL_HANDLE, swapchain, {}, info.extent};
+    Image image{VK_NULL_HANDLE, swapchain, {}, info.extent, info.usage};
     if (!swapchain) {
         VkImage plain{};
         if (const auto r = next.CreateImage(next.device, &info, nullptr, &plain); r != VK_SUCCESS) return r;
@@ -145,7 +145,12 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice d, const VkImageCreateInfo* 
         info->format != VK_FORMAT_D16_UNORM && info->tiling == VK_IMAGE_TILING_OPTIMAL && !shared;
     if (wanted && create_doubled(*info, false, out) == VK_SUCCESS) return VK_SUCCESS;
     if (wanted) line([&](auto& s) { s << "{\"event\":\"multiview_image_failed\",\"format\":" << info->format << ",\"width\":" << info->extent.width << ",\"height\":" << info->extent.height << '}'; });
-    if (mine() && (info->usage & drawn)) ++single_images;
+    if (mine() && (info->usage & drawn)) {
+        ++single_images;
+        if (info->format != VK_FORMAT_D16_UNORM) // a drawn image both eyes share: the right eye sees the left eye's picture in it
+            line([&](auto& s) { s << "{\"event\":\"multiview_single_image\",\"format\":" << info->format << ",\"width\":" << info->extent.width << ",\"height\":" << info->extent.height
+                                  << ",\"layers\":" << info->arrayLayers << ",\"samples\":" << info->samples << ",\"usage\":" << info->usage << ",\"tiling\":" << info->tiling << ",\"shared\":" << shared << '}'; });
+    }
     return next.CreateImage(d, info, a, out);
 }
 VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice d, VkImage image, const VkAllocationCallbacks* a) {
@@ -205,6 +210,10 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass(VkDevice d, const VkRenderPassCr
     for (uint32_t i = 0; i < info->subpassCount; ++i) {
         const auto& s = info->pSubpasses[i];
         for (uint32_t k = 0; k < s.colorAttachmentCount; ++k) stereo |= s.pColorAttachments[k].attachment != VK_ATTACHMENT_UNUSED;
+        // Depth only: one view for X4's shadow maps (D16), both eyes for the rest. The full-screen depth-only
+        // pass (3840x2160 on a two-layer image, 2026-12-14) drew the left eye only: outlines sat beside objects in the right eye.
+        if (const auto* depth = s.pDepthStencilAttachment; depth && depth->attachment < info->attachmentCount)
+            stereo |= info->pAttachments[depth->attachment].format != VK_FORMAT_D16_UNORM;
     }
     for (auto* n = static_cast<const VkBaseInStructure*>(info->pNext); n; n = n->pNext) stereo &= n->sType != VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
     if (!mine() || !stereo) { if (mine()) ++single_passes; return next.CreateRenderPass(d, info, a, out); } // shadow maps
@@ -234,7 +243,15 @@ VKAPI_ATTR void VKAPI_CALL DestroyRenderPass(VkDevice d, VkRenderPass pass, cons
     next.DestroyRenderPass(d, pass, a);
 }
 VKAPI_ATTR VkResult VKAPI_CALL CreateFramebuffer(VkDevice d, const VkFramebufferCreateInfo* info, const VkAllocationCallbacks* a, VkFramebuffer* out) {
-    if ((info->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) || !known(passes, info->renderPass)) return next.CreateFramebuffer(d, info, a, out);
+    if (info->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) return next.CreateFramebuffer(d, info, a, out);
+    if (!known(passes, info->renderPass)) { // one view: only the left eye's layer of a doubled attachment is drawn
+        if (mine()) for (uint32_t i = 0; i < info->attachmentCount; ++i)
+            if (find(views, info->pAttachments[i]).both) {
+                line([&](auto& s) { s << "{\"event\":\"multiview_single_pass_doubled\",\"width\":" << info->width << ",\"height\":" << info->height << ",\"attachments\":" << info->attachmentCount << ",\"doubled\":" << i << '}'; });
+                break;
+            }
+        return next.CreateFramebuffer(d, info, a, out);
+    }
     std::vector<VkImageView> both(info->attachmentCount);
     bool complete = true;
     for (uint32_t i = 0; i < info->attachmentCount; ++i) {
@@ -253,6 +270,8 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateFramebuffer(VkDevice d, const VkFramebuffer
 // --- Command buffer state. A render pass with several views makes all earlier state undefined when it
 // begins: bindings, buffers, viewport. X4 sets some of it before its passes. So set it all again after
 // each begin. Covers every state command X4 9.00 loads, except push constants: its graphics layout has none.
+// What a Bypass thread binds (DLSS, through Streamline, records into X4's command buffers) is not X4's
+// state: set again at a later begin, it would bind DLSS's pipelines and sets for X4's draws.
 State& state_of(VkCommandBuffer c) { // entries keep their address and are never removed
     thread_local VkCommandBuffer last{};
     thread_local State* state{};
@@ -268,34 +287,37 @@ VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer c, const VkCom
 VKAPI_ATTR void VKAPI_CALL CmdBindDescriptorSets(VkCommandBuffer c, VkPipelineBindPoint point, VkPipelineLayout layout, uint32_t first,
     uint32_t count, const VkDescriptorSet* sets, uint32_t offset_count, const uint32_t* offsets) {
     next.CmdBindDescriptorSets(c, point, layout, first, count, sets, offset_count, offsets);
+    if (bypassed) return;
     auto& list = state_of(c).sets; // in call order: a set with another layout can undo earlier ones
     std::erase_if(list, [&](const Binding& b) { return b.point == point && b.first == first && b.sets.size() == count; });
     list.push_back({point, layout, first, {sets, sets+count}, {offsets, offsets+offset_count}});
 }
 VKAPI_ATTR void VKAPI_CALL CmdBindPipeline(VkCommandBuffer c, VkPipelineBindPoint point, VkPipeline pipeline) {
     next.CmdBindPipeline(c, point, pipeline);
-    if (point <= VK_PIPELINE_BIND_POINT_COMPUTE) state_of(c).pipelines[point] = pipeline;
+    if (!bypassed && point <= VK_PIPELINE_BIND_POINT_COMPUTE) state_of(c).pipelines[point] = pipeline;
 }
 VKAPI_ATTR void VKAPI_CALL CmdBindIndexBuffer(VkCommandBuffer c, VkBuffer buffer, VkDeviceSize offset, VkIndexType type) {
     next.CmdBindIndexBuffer(c, buffer, offset, type);
+    if (bypassed) return;
     auto& s = state_of(c); s.index = buffer; s.index_offset = offset; s.index_type = type;
 }
 VKAPI_ATTR void VKAPI_CALL CmdBindVertexBuffers(VkCommandBuffer c, uint32_t first, uint32_t count, const VkBuffer* buffers, const VkDeviceSize* offsets) {
     next.CmdBindVertexBuffers(c, first, count, buffers, offsets);
+    if (bypassed) return;
     auto& s = state_of(c);
     for (uint32_t i = 0; i < count && first+i < s.vertex.size(); ++i) s.vertex[first+i] = {buffers[i], offsets[i]};
 }
 VKAPI_ATTR void VKAPI_CALL CmdSetViewport(VkCommandBuffer c, uint32_t first, uint32_t count, const VkViewport* list) {
     next.CmdSetViewport(c, first, count, list);
-    if (!first) state_of(c).viewports.assign(list, list+count);
+    if (!bypassed && !first) state_of(c).viewports.assign(list, list+count);
 }
 VKAPI_ATTR void VKAPI_CALL CmdSetScissor(VkCommandBuffer c, uint32_t first, uint32_t count, const VkRect2D* list) {
     next.CmdSetScissor(c, first, count, list);
-    if (!first) state_of(c).scissors.assign(list, list+count);
+    if (!bypassed && !first) state_of(c).scissors.assign(list, list+count);
 }
 VKAPI_ATTR void VKAPI_CALL CmdSetDepthBias(VkCommandBuffer c, float constant, float clamp, float slope) {
     next.CmdSetDepthBias(c, constant, clamp, slope);
-    state_of(c).bias = {{constant, clamp, slope}};
+    if (!bypassed) state_of(c).bias = {{constant, clamp, slope}};
 }
 VKAPI_ATTR void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer c, const VkRenderPassBeginInfo* info, VkSubpassContents contents) {
     next.CmdBeginRenderPass(c, info, contents);
@@ -736,6 +758,30 @@ void device_created(VkDevice device, const VkPhysicalDeviceMemoryProperties& mem
     line([&](auto& s) { s << "{\"event\":\"multiview_on\",\"eye_x\":[" << options.eye_x[0] << ',' << options.eye_x[1] << "]}"; });
 }
 bool active() { return running; }
+VkImageView right_view(VkImageView view) { return running ? find(views, view).right : VK_NULL_HANDLE; }
+bool copy_right(VkCommandBuffer command, VkImage from, VkImageLayout from_layout, VkImage to, VkImageLayout to_layout) {
+    if (!running || !command) return false;
+    const auto source = find(images, from), target = find(images, to);
+    if (!source.memory || !target.memory || !(source.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(target.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return false;
+    // Layer 1 of each only, into the transfer layouts and back to X4's.
+    VkImageMemoryBarrier there[2]{};
+    for (auto& b : there) {
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER; b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 1, 1}; b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    }
+    there[0].image = from; there[0].oldLayout = from_layout; there[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; there[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    there[1].image = to; there[1].oldLayout = to_layout; there[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; there[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    next.CmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, there);
+    VkImageBlit blit{}; // a blit, not a copy: DLSS's input is smaller than its output, and the formats may differ
+    blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 1};
+    blit.srcOffsets[1] = {int32_t(source.extent.width), int32_t(source.extent.height), 1};
+    blit.dstOffsets[1] = {int32_t(target.extent.width), int32_t(target.extent.height), 1};
+    next.CmdBlitImage(command, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+    VkImageMemoryBarrier back[2]{there[0], there[1]};
+    for (auto& b : back) { std::swap(b.oldLayout, b.newLayout); b.srcAccessMask = b.dstAccessMask; b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT; }
+    next.CmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 2, back);
+    return true;
+}
 PFN_vkVoidFunction intercept(const char* name) {
     if (!running) return nullptr;
 #define MATCH(fn) if (next.fn && !std::strcmp(name, "vk" #fn)) return reinterpret_cast<PFN_vkVoidFunction>(fn);

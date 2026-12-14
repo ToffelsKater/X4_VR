@@ -26,6 +26,7 @@ set(VULKAN_HEADERS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/external/Vulkan-Headers" CA
 set(OPENVR_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/external/openvr" CACHE PATH "Valve OpenVR SDK checkout")
 set(MINHOOK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/external/minhook" CACHE PATH "Pinned MinHook checkout")
 set(OPENXR_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/external/OpenXR-SDK" CACHE PATH "Khronos OpenXR SDK checkout")
+set(STREAMLINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/external/Streamline" CACHE PATH "Pinned NVIDIA Streamline headers (2.7.30, as X4 9.00 ships)")
 if(NOT EXISTS "${OPENVR_ROOT}/headers/openvr.h" OR NOT EXISTS "${OPENXR_ROOT}/include/openxr/openxr.h")
   message(FATAL_ERROR "Fetch the pinned SDKs using scripts/bootstrap.ps1 first.")
 endif()
@@ -40,8 +41,12 @@ set_target_properties(openxr_loader PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThread
 if(NOT EXISTS "${MINHOOK_ROOT}/include/MinHook.h")
   message(FATAL_ERROR "Fetch pinned MinHook using scripts/bootstrap.ps1 first.")
 endif()
+if(NOT EXISTS "${STREAMLINE_ROOT}/include/sl.h")
+  message(FATAL_ERROR "Fetch the pinned Streamline headers using scripts/bootstrap.ps1 first.")
+endif()
 # Kept private and static: do not share hook ownership with another module.
-# This library is NOT linked into the Vulkan observation layer. The separate
+# The Vulkan observation layer links it only for native stereo DLSS
+# (src/stereo_dlss.cpp), which hooks X4's sl.interposer.dll. The separate
 # native module below is loaded only by the explicit startup-only PoseHook mode.
 add_library(x4_minhook STATIC "${MINHOOK_ROOT}/src/buffer.c"
   "${MINHOOK_ROOT}/src/hook.c" "${MINHOOK_ROOT}/src/trampoline.c"
@@ -71,6 +76,9 @@ set_target_properties(openvr PROPERTIES
 add_library(x4_openvr SHARED src/math.cpp src/session.cpp src/runtime_bootstrap.cpp src/openxr_runtime.cpp
   src/x4_camera.cpp src/head_look.cpp)
 set_target_properties(x4_openvr PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+# Shown on the theater screen while X4 loads (OpenVR), from next to x4_openvr.dll.
+add_custom_command(TARGET x4_openvr POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+  "${CMAKE_CURRENT_SOURCE_DIR}/assets/loading.png" "$<TARGET_FILE_DIR:x4_openvr>")
 target_include_directories(x4_openvr PUBLIC include PRIVATE "${VULKAN_HEADERS_ROOT}/include")
 target_compile_definitions(x4_openvr PRIVATE VK_NO_PROTOTYPES)
 target_link_libraries(x4_openvr PUBLIC openvr OpenXR::headers PRIVATE OpenXR::openxr_loader)
@@ -105,9 +113,9 @@ target_link_libraries(runtime_smoke PRIVATE x4_openvr x4_eye_targets)
 target_compile_definitions(runtime_smoke PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(runtime_smoke PRIVATE /W4 /WX /permissive-)
 add_library(x4vr_observe SHARED src/observe_layer.cpp src/native_camera.cpp src/frame_inventory.cpp
-  src/multiview.cpp src/spirv_patch.cpp)
-target_link_libraries(x4vr_observe PRIVATE bcrypt x4_openvr x4_eye_targets)
-target_include_directories(x4vr_observe PRIVATE "${VULKAN_HEADERS_ROOT}/include")
+  src/multiview.cpp src/spirv_patch.cpp src/stereo_dlss.cpp)
+target_link_libraries(x4vr_observe PRIVATE bcrypt x4_openvr x4_eye_targets x4_minhook)
+target_include_directories(x4vr_observe PRIVATE "${VULKAN_HEADERS_ROOT}/include" "${STREAMLINE_ROOT}/include")
 target_compile_definitions(x4vr_observe PRIVATE VK_NO_PROTOTYPES WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(x4vr_observe PRIVATE /W4 /WX /permissive-)
 add_custom_command(TARGET x4vr_observe POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -217,6 +225,12 @@ if(BUILD_TESTING)
     X4VR_VALIDATION_PATH="${X4VR_VALIDATION_PATH}")
   target_compile_options(multiview_hooks_tests PRIVATE /W4 /WX /permissive-)
   add_test(NAME multiview_hooks COMMAND multiview_hooks_tests)
+  add_executable(stereo_dlss_tests tests/stereo_dlss_tests.cpp src/stereo_dlss.cpp src/multiview.cpp src/spirv_patch.cpp)
+  target_include_directories(stereo_dlss_tests PRIVATE "${VULKAN_HEADERS_ROOT}/include" "${STREAMLINE_ROOT}/include")
+  target_compile_definitions(stereo_dlss_tests PRIVATE VK_NO_PROTOTYPES WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(stereo_dlss_tests PRIVATE /W4 /WX /permissive-)
+  target_link_libraries(stereo_dlss_tests PRIVATE x4_minhook)
+  add_test(NAME stereo_dlss COMMAND stereo_dlss_tests)
   add_executable(launcher_tests tests/launcher_tests.cpp)
   target_compile_options(launcher_tests PRIVATE /W4 /WX /permissive-)
   add_test(NAME launcher_logic COMMAND launcher_tests)

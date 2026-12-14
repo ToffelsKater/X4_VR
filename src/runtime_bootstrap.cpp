@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iomanip>
@@ -268,6 +269,43 @@ void RuntimeBootstrap::hide_theater() {
     std::lock_guard lock(mutex_);
     if (auto* overlay = vr::VROverlay(); overlay && theater_ != vr::k_ulOverlayHandleInvalid) overlay->HideOverlay(theater_);
 }
+bool RuntimeBootstrap::show_loading(const Matrix& seated_from_screen, float width) {
+    if (xr_) return false; // OpenXR shows X4's own loading screen
+    std::lock_guard lock(mutex_);
+    RuntimeCall call;
+    session_.adopt_bootstrap_thread();
+    auto* overlay = vr::VROverlay();
+    if (!overlay || loading_failed_) return false;
+    if (loading_ == vr::k_ulOverlayHandleInvalid) {
+        loading_failed_ = true; // one try: a missing picture is not looked for every frame
+        HMODULE self{};
+        wchar_t path[MAX_PATH]{};
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCWSTR>(&loading_screen_shown), &self) || !GetModuleFileNameW(self, path, MAX_PATH)) return false;
+        auto file = std::filesystem::path(path).parent_path()/L"loading.png";
+        if (!std::filesystem::exists(file)) { OutputDebugStringA("X4VR presenter: no loading.png, X4's loading screen stays\n"); return false; }
+        // One overlay, uploaded once (each upload keeps a SteamVR memory block, see cursors_).
+        if (overlay->CreateOverlay("x4vr.loading", "X4 VR loading", &loading_) != vr::VROverlayError_None) { loading_ = vr::k_ulOverlayHandleInvalid; return false; }
+        overlay->SetOverlaySortOrder(loading_, 1); // above the theater screen
+        if (const auto error = overlay->SetOverlayFromFile(loading_, file.string().c_str()); error != vr::VROverlayError_None) {
+            OutputDebugStringA(("X4VR presenter: loading.png not shown: OpenVR overlay error "+std::to_string(error)+"\n").c_str());
+            overlay->DestroyOverlay(loading_); loading_ = vr::k_ulOverlayHandleInvalid;
+            return false;
+        }
+        loading_failed_ = false;
+    }
+    vr::HmdMatrix34_t transform{};
+    for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) transform.m[r][c] = seated_from_screen.m[r][c];
+    overlay->SetOverlayWidthInMeters(loading_, width);
+    overlay->SetOverlayTransformAbsolute(loading_, vr::TrackingUniverseSeated, &transform);
+    overlay->ShowOverlay(loading_);
+    return true;
+}
+void RuntimeBootstrap::hide_loading() {
+    if (xr_) return;
+    std::lock_guard lock(mutex_);
+    if (auto* overlay = vr::VROverlay(); overlay && loading_ != vr::k_ulOverlayHandleInvalid) overlay->HideOverlay(loading_);
+}
 namespace {
 std::atomic_uint64_t present_frames{};
 struct TaggedPose { uint64_t tag = ~0ull; Matrix head; uint32_t eye = 0; bool flat = false, walking = false; };
@@ -465,6 +503,9 @@ void publish_view_origin(const Matrix& origin) {
     published_origin = origin; origin_known = true;
 }
 void publish_external_view(bool shown) { external_shown = shown; }
+namespace { std::atomic_uint64_t loading_tick{}; }
+void note_loading_screen() { loading_tick = GetTickCount64(); }
+bool loading_screen_shown() { const uint64_t at = loading_tick; return at && GetTickCount64()-at < 300; }
 bool external_view_shown() { return external_shown; }
 bool view_origin(Matrix& origin) {
     std::lock_guard lock(poses_mutex);

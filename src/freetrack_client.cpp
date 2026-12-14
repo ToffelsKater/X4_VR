@@ -136,6 +136,7 @@ void hud_camera_update(void* engine, void* update) {
                                                       strnlen(reinterpret_cast<const char*>(queue+hud_camera->label), 64)) : "";
     if (!label.starts_with(hud_camera->prefix)) label = "";
     label.remove_prefix(label.empty() ? 0 : hud_camera->prefix.size());
+    if (label.starts_with("loading")) x4vr::note_loading_screen(); // the layer shows our picture meanwhile
     // Every presentation name once in the debug log, to find which one draws a UI element.
     static std::map<std::string, int, std::less<>> seen;
     if (!label.empty() && seen.try_emplace(std::string(label), 0).second)

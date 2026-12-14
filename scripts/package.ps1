@@ -14,7 +14,7 @@ if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -F
 # Same layout as a source checkout, so the launcher and scripts work unchanged.
 $files = @('X4VRLauncher.exe', 'README.md', 'LICENSE', 'config\stereo.txt', 'scripts\play.ps1', 'scripts\uninstall.ps1') +
     (Get-ChildItem (Join-Path $projectRoot 'config\profiles') -Filter *.txt | ForEach-Object { "config\profiles\$($_.Name)" }) +
-    ('VkLayer_x4vr_observe.json', 'x4vr_observe.dll', 'x4_openvr.dll', 'FreeTrackClient64.dll', 'openvr_api.dll', 'crash_watch.exe' |
+    ('VkLayer_x4vr_observe.json', 'x4vr_observe.dll', 'x4_openvr.dll', 'FreeTrackClient64.dll', 'openvr_api.dll', 'crash_watch.exe', 'loading.png' |
         ForEach-Object { "build\Release\$_" })
 foreach ($file in $files) {
     $target = Join-Path $stage $file

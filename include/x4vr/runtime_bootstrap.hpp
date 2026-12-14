@@ -76,8 +76,14 @@ public:
     std::string show_cursor(const uint8_t* rgba, uint32_t width, uint32_t height, bool on_screen,
                             const Matrix& placement, float width_m);
     void hide_cursor();
+    // While X4 shows its loading screen: loading.png (next to x4_openvr.dll) on the theater screen
+    // instead of X4's image. OpenVR only; false: not shown (OpenXR, or the picture is missing).
+    bool show_loading(const Matrix& seated_from_screen, float width);
+    void hide_loading();
 private:
     vr::VROverlayHandle_t theater_{vr::k_ulOverlayHandleInvalid};
+    vr::VROverlayHandle_t loading_{vr::k_ulOverlayHandleInvalid};
+    bool loading_failed_{};
     // One overlay per cursor image, uploaded once. Every SetOverlayRaw keeps a SteamVR memory
     // block for good, and vrclient refuses new ones past ~200 ("201 blocks are already
     // outstanding", vrclient_X4.txt). Uploading on each shape change used them up after a while
@@ -185,6 +191,9 @@ void publish_view_origin(const Matrix& origin);
 void publish_external_view(bool shown);
 bool external_view_shown();
 bool view_origin(Matrix& origin);
+// X4's loading screen: the pose source notes each update of its "loading" UI camera.
+void note_loading_screen();
+bool loading_screen_shown(); // updated within the last 300 ms
 int frame_half(); // X4 per-frame double-buffer half (0/1), -1 if unavailable
 // Layer: once per present. Returns the present number; pose lookup by number.
 // Diagnostics: create trace.request to dump the last 16384 events to trace.txt

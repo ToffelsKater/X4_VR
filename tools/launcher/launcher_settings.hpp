@@ -149,8 +149,7 @@ inline std::vector<Check> check_x4(const std::string& xml, int width, int height
     equals("OpenTrack (FreeTrack) support on", "enableopentrack", "true", true);
     equals("Chromatic aberration off", "chromaticaberration", "false", native);
     equals("Distortion off", "distortion", "false", native);
-    if (native) {
-        equals("Native stereo: DLSS off", "dlss", "false", true, true);
+    if (native) { // DLSS works in native stereo too: the layer gives each eye its own DLSS history (src/stereo_dlss.hpp)
         equals("Native stereo: SSAO off", "ssao", "0", true, true);
         equals("Native stereo: screen space reflections off", "ssr", "false", true, true);
         equals("Native stereo: volumetric fog off", "volumetric", "0", true, true);

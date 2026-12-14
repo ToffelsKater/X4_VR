@@ -19,6 +19,7 @@
 #include "camera_sampling.hpp"
 #include "frame_inventory.hpp"
 #include "multiview.hpp"
+#include "stereo_dlss.hpp"
 #include <x4vr/runtime_bootstrap.hpp>
 #include <x4vr/vulkan_extensions.hpp>
 #include <x4vr/eye_targets.hpp>
@@ -183,6 +184,17 @@ bool openvr_bootstrap_enabled() {
 // diagnostics (observe.ps1 -Shaders): X4 keeps creating them for minutes into play.
 float environment_number(const wchar_t* name) { wchar_t value[32]{}; return GetEnvironmentVariableW(name, value, 32) ? float(_wtof(value)) : 0.f; }
 bool multiview_wanted() { return environment_number(L"X4VR_MULTIVIEW") != 0 || x4vr::stereo_settings().multiview; }
+// DLSS per eye in native stereo (stereo_dlss.hpp). X4 may load Streamline after its device exists: tried again at presents.
+void install_stereo_dlss() {
+    static std::atomic_bool done{};
+    if (done || !x4vr::multiview::active()) return;
+    x4vr::stereo_dlss::Eyes eyes;
+    eyes.active = x4vr::multiview::active;
+    eyes.right_view = x4vr::multiview::right_view;
+    eyes.copy_right = x4vr::multiview::copy_right;
+    eyes.write = [](const std::string& text) { log([&](auto& s) { s << text; }); };
+    observe([&] { done = x4vr::stereo_dlss::install(eyes); });
+}
 float headset_apart(x4vr::RuntimeBootstrap* runtime) { // 0 = not known (OpenXR before its session starts)
     const auto eyes = runtime->eye_setup().head_from_eye;
     const float apart = eyes[1].m[0][3]-eyes[0].m[0][3];
@@ -489,6 +501,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical, 
         options.write = [](const std::string& text) { log([&](auto& s) { s << text; }); };
         x4vr::multiview::device_created(*output, data.memory_properties, gdpa, data.set_loader_data, options);
         game_gdpa = x4vr::multiview::get_proc;
+        install_stereo_dlss();
     }
     if (!x4vr::is_runtime_bootstrap_thread()) x4vr::fix_multiview(x4vr::multiview::active());
 #define RESOLVE(name) data.name = reinterpret_cast<PFN_vk##name>(game_gdpa(*output, "vk" #name));
@@ -1325,7 +1338,7 @@ void compositor_loop(Device d) {
     uint64_t generation{};
     std::unique_ptr<x4vr::EyeTargets> black;
     Cursor cursor;
-    bool screen_visible{}, keys_were_down{}, ready{}, theater{};
+    bool screen_visible{}, keys_were_down{}, ready{}, theater{}, picture_visible{};
     auto screen_origin = x4vr::Matrix::identity(), screen = screen_origin; // seated_from_screen
     std::vector<SubmitRecord> timeline(2048);
     uint64_t frames{};
@@ -1339,6 +1352,7 @@ void compositor_loop(Device d) {
         }
         if (!ready) { Sleep(1); continue; }
         if (screen_visible && !theater) { d.runtime->hide_theater(); screen_visible = false; }
+        if (picture_visible && !theater) { d.runtime->hide_loading(); picture_visible = false; }
         auto& record = timeline[frames++ % timeline.size()];
         record = {};
         record.theater = theater;
@@ -1482,7 +1496,7 @@ void compositor_loop(Device d) {
                 const bool keys_down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_F12) & 0x8000);
                 const bool hotkey = keys_down && !keys_were_down;
                 keys_were_down = keys_down;
-                if (!screen_visible || hotkey) {
+                if (!(screen_visible || picture_visible) || hotkey) {
                     x4vr::Matrix head;
                     if (hotkey || !x4vr::view_origin(screen_origin))
                         screen_origin = d.runtime->predicted_tracking(head, 0) == x4vr::FrameStatus::ready ? x4vr::seated_origin(head) : x4vr::Matrix::identity();
@@ -1490,8 +1504,16 @@ void compositor_loop(Device d) {
                 auto ahead = x4vr::Matrix::identity();
                 ahead.m[2][3] = -screen_settings.theater_distance;
                 screen = x4vr::multiply(screen_origin, ahead);
-                error = d.runtime->show_theater(fresh[0] || !screen_visible ? &textures[0] : nullptr, crop, screen, screen_settings.theater_width);
-                screen_visible = true;
+                // While X4 loads, our picture stands in for its loading screen (OpenVR showed that one black).
+                if (x4vr::loading_screen_shown() && d.runtime->show_loading(screen, screen_settings.theater_width)) {
+                    if (screen_visible) { d.runtime->hide_theater(); screen_visible = false; }
+                    if (!picture_visible) OutputDebugStringA("X4VR theater: loading picture on\n");
+                    picture_visible = true;
+                } else {
+                    if (picture_visible) { d.runtime->hide_loading(); picture_visible = false; OutputDebugStringA("X4VR theater: loading picture off\n"); }
+                    error = d.runtime->show_theater(fresh[0] || !screen_visible ? &textures[0] : nullptr, crop, screen, screen_settings.theater_width);
+                    screen_visible = true;
+                }
             }
             if (xr) update_cursor(d, cursor, screen_settings, theater && screen_visible ? &screen : nullptr); // OpenXR sends all layers with the frame
             if (theater) {
@@ -1544,6 +1566,7 @@ void compositor_loop(Device d) {
         Sleep(100);
     }
     if (screen_visible) d.runtime->hide_theater();
+    if (picture_visible) d.runtime->hide_loading();
     if (cursor.shown) d.runtime->hide_cursor();
     wait_reads(); // OpenVR's last copies
     for (const auto& r : reads) d.DestroyFence(d.device, r.fence, nullptr);
@@ -1648,6 +1671,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkP
         try { x4vr::multiview::Bypass runtime_objects; presenter_submit(*data, queue); } catch (...) {}
         lock.unlock();
     }
+    if (x4vr::multiview::active()) { install_stereo_dlss(); observe([] { x4vr::stereo_dlss::presented(); }); }
     const auto settings = x4vr::stereo_settings();
     if (async) pace_to_compositor(settings, eye);
     static uint64_t presents{};

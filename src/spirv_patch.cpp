@@ -22,6 +22,7 @@ enum Op : uint32_t {
 enum : uint32_t {
     capability_multiview = 4439, builtin_position = 0, builtin_view_index = 4440,
     decoration_builtin = 11, decoration_flat = 14, decoration_binding = 33, decoration_set = 34, decoration_nonuniform = 5300,
+    decoration_block = 2, decoration_col_major = 5, decoration_matrix_stride = 7, decoration_offset = 35,
     storage_input = 1, storage_uniform = 2, storage_output = 3, model_vertex = 0, model_fragment = 4,
 };
 struct Refused : std::runtime_error { using runtime_error::runtime_error; };
@@ -65,6 +66,8 @@ public:
             if (graphics && instruction.op == OpReturn && entry_.count(function) && entry_.at(function) == model_vertex && world()) {
                 shift_position();
                 ++result.positions;
+                result.motions += uint32_t(motion_outputs_.size());
+                result.cameras = cameras_;
             }
             if (graphics && instruction.op == OpMatrixTimesVector && inverse_loads_.count(a.at(2))) {
                 if (is_direction(a.at(3))) ++result.directions; // starfield: the ray through a pixel has no eye offset
@@ -84,6 +87,7 @@ public:
             functions.push_back(std::move(instruction));
         }
         result.world = world();
+        result.motion_missed = uint32_t(previous_loads_.size() && motion_outputs_.empty());
         if (!result.bindless && !result.positions && !result.lights) { result.words = words_; return result; }
         result.words = assemble(functions);
         return result;
@@ -99,6 +103,9 @@ private:
     std::map<uint32_t, std::map<std::string, uint32_t>> members_; // struct -> member name -> index
     std::map<uint32_t, uint32_t> sets_, bindings_;
     std::set<uint32_t> nonuniform_, textures_, inverse_loads_;
+    // Motion vectors: loads of last frame's M_prevworldviewprojection in the vertex stage, the products
+    // made with them, and the output variables those products are stored in (X4 9.00: IO_mv).
+    std::set<uint32_t> previous_loads_, previous_clips_, motion_outputs_;
     std::map<uint32_t, uint32_t> entry_, stage_of_;     // function -> execution model (entry points; everything they call)
     std::map<uint32_t, std::set<uint32_t>> calls_;
     std::map<uint32_t, std::vector<uint32_t>> vectors_; // OpCompositeConstruct results
@@ -107,7 +114,8 @@ private:
     // X4 links a vertex and a fragment shader into one module, each with its own variables for the
     // same uniform blocks. New code reads the one the vertex shader uses, if it has one.
     std::set<uint32_t> blocks_;
-    uint32_t camera_{}, object_{};
+    uint32_t camera_{}, object_{}, cameras_{};
+    std::vector<Instruction> added_decorations_;
     bool uses_object_{}, uses_view_projection_{}, uses_projection_{}; // whole matrices the vertex stage loads
 
     bool world() const { return uses_object_ || uses_view_projection_ || uses_projection_; }
@@ -208,7 +216,12 @@ private:
                     uses_object_ |= name == "M_worldviewprojection";
                     uses_view_projection_ |= name == "M_viewprojection";
                     uses_projection_ |= name == "M_projection";
+                    if (name == "M_prevworldviewprojection") previous_loads_.insert(a.at(1));
                 }
+            } else if (stage->second == model_vertex && op == OpMatrixTimesVector && previous_loads_.count(a.at(2))) {
+                previous_clips_.insert(a.at(1));
+            } else if (stage->second == model_vertex && op == OpStore && previous_clips_.count(a.at(1)) && output_vec4(a.at(0))) {
+                motion_outputs_.insert(a.at(0));
             } else if (!inverse_loads_.empty() && op != OpMatrixTimesVector) {
                 // Ids and literals share the operand list, so this can refuse too much, never too little.
                 if (op != OpAccessChain && op != OpInBoundsAccessChain && op != OpLoad && op != OpCompositeExtract)
@@ -218,6 +231,12 @@ private:
             }
         }
         if (world() && !position_variable_) throw Refused("no Position output");
+    }
+    bool output_vec4(uint32_t variable) const { // an Output variable of four floats
+        const auto found = definitions_.find(variable);
+        if (found == definitions_.end() || found->second.op != OpVariable || found->second.args.at(2) != storage_output) return false;
+        const auto& type = definitions_.at(pointed_type(variable));
+        return type.op == OpTypeVector && type.args.at(2) == 4;
     }
     // X4 rebuilds positions from depth as M_invprojection * vec4(x, y, depth, 1). A constant depth
     // of 1 (the near plane) is only used to get the direction through a pixel.
@@ -310,6 +329,27 @@ private:
         const auto r = row(block, matrix, 3);
         return above(value(OpDot, type_float(), {r, r}), 1e-12f);
     }
+    // A shader without X4's camera block (52 of 894 world shaders, the interaction outline among them)
+    // gets one: X4's graphics pipeline layout has the camera at set 1, binding 0 for every stage, with
+    // M_projection at offset 64. Deriving P[0][0] from M_worldviewprojection and M_world assumes an
+    // identity view matrix, which X4 uses in the cockpit but not on foot: there the right eye's outline
+    // moved about half as far as the chair (2026-12-14). 0: set 1, binding 0 is taken, or SPIR-V 1.4+
+    // (where uniforms join the entry point interface).
+    uint32_t add_camera_block() {
+        if (words_[1] >= 0x00010400) return 0;
+        for (const auto& [variable, set] : sets_) if (set == 1 && bindings_.count(variable) && bindings_.at(variable) == 0) return 0;
+        const auto vec4 = global(OpTypeVector, {type_float(), 4}, 0), mat4 = global(OpTypeMatrix, {vec4, 4}, 0);
+        const auto block = id(); // its own type: an equal struct elsewhere would carry other decorations
+        added_.push_back({OpTypeStruct, {block, mat4}});
+        definitions_[block] = added_.back();
+        members_[block]["M_projection"] = 0;
+        const auto variable = global(OpVariable, {pointer(storage_uniform, block), storage_uniform}, 1);
+        added_decorations_ = {{OpDecorate, {block, decoration_block}}, {OpMemberDecorate, {block, 0, decoration_offset, 64}},
+                              {OpMemberDecorate, {block, 0, decoration_col_major}}, {OpMemberDecorate, {block, 0, decoration_matrix_stride, 16}},
+                              {OpDecorate, {variable, decoration_set, 1}}, {OpDecorate, {variable, decoration_binding, 0}}};
+        ++cameras_;
+        return variable;
+    }
     // P * T(-eye) changes clip.x by -P[0][0] * eye for a point (w = 1) and nothing else. This does
     // not go through clip.z, because some of X4's shaders scale it afterwards (ALPHADEPTHSCALE).
     void shift_position() {
@@ -322,25 +362,36 @@ private:
         if (uses_view_projection_) also(perspective(camera_, "M_viewprojection")); // instanced draws
         if (!is_perspective) also(perspective(camera_, "M_projection"));
         uint32_t scale;
-        if (camera_) scale = element(camera_, "M_projection", 0, 0);
-        else { // M_worldviewprojection = P * M_world: X4's main camera has an identity view matrix
+        const auto camera = camera_ ? camera_ : add_camera_block();
+        if (camera) scale = element(camera, "M_projection", 0, 0);
+        else { // M_worldviewprojection = P * M_world, true while X4's view matrix is identity (cockpit, not on foot)
             const auto combined = row(object_, "M_worldviewprojection", 0), plain = row(object_, "M_world", 0);
             const auto length = value(OpDot, f, {plain, plain});
             const auto safe = value(OpSelect, f, {above(length, 0), length, constant(1.f)}); // X4's blocks are zero at first
             scale = value(OpFDiv, f, {value(OpDot, f, {combined, plain}), safe});
         }
         const auto used = value(OpSelect, f, {is_perspective, scale, constant(0.f)});
-        auto offset = value(OpFMul, f, {used, eye_x(model_vertex)});
+        const auto offset = value(OpFMul, f, {used, eye_x(model_vertex)});
         const auto p = pointer(storage_output, f);
         const auto component = [&](uint32_t c) {
             return position_member_ == UINT32_MAX ? value(OpAccessChain, p, {position_variable_, constant(u, c)})
                 : value(OpAccessChain, p, {position_variable_, constant(u, position_member_), constant(u, c)});
         };
-        const auto x = component(0);
+        const auto x = component(0), w = component(3); // in this order: the same ids as before motion vectors
+        move_clip_x(x, w, offset);
+        // Last frame's clip position (motion vectors). Last frame's eye sat as far beside its camera, so the
+        // point moves by the same offset; left alone, the eye distance would read as sideways motion of every
+        // pixel, opposite in the two eyes, and a temporal filter (DLSS, TAA) would fetch the wrong history.
+        for (const auto motion : motion_outputs_)
+            move_clip_x(value(OpAccessChain, p, {motion, constant(u, 0)}), value(OpAccessChain, p, {motion, constant(u, 3)}), offset);
+    }
+    // clip.x -= offset, through pointers to a clip position's x and w.
+    void move_clip_x(uint32_t x, uint32_t w_pointer, uint32_t offset) {
+        const auto f = type_float();
         if (options_.nearest > 0) { // w is the distance: nearer than nearest, the offset shrinks with w (a linear map, clipping stays right)
             // Behind the eye (w <= 0) the offset stays whole: big floor triangles reach behind the camera, and a
             // negative factor there pulled the near floor the wrong way (2026-12-13, on foot).
-            const auto w = value(OpLoad, f, {component(3)});
+            const auto w = value(OpLoad, f, {w_pointer});
             const auto closer = value(OpSelect, f, {above(w, 0.f), value(OpFDiv, f, {w, constant(options_.nearest)}), constant(1.f)});
             const auto factor = value(OpSelect, f, {above(w, options_.nearest), constant(1.f), closer});
             offset = value(OpFMul, f, {offset, factor});
@@ -365,6 +416,7 @@ private:
                 if (model == model_fragment) write({OpDecorate, {variable, decoration_flat}}); // required there, forbidden in vertex shaders
             }
             for (const auto n : nonuniform_) if (n >= words_[3]) write({OpDecorate, {n, decoration_nonuniform}});
+            for (const auto& i : added_decorations_) write(i);
         };
         for (size_t i = 0; i < first_function_; ++i) {
             auto instruction = code_[i];

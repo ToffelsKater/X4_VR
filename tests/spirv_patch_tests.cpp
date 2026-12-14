@@ -81,6 +81,21 @@ void gpu_tests() {
         const auto ui = gpu.draw(moved.words, lit.words, flat, flat);
         expect(coverage_difference(ui, 0, ui, 1) == 0, name+": an orthographic draw moved");
     }
+    { // On foot X4's view matrix is not identity. A shader without the camera block still moves by P[0][0]:
+      // the patch adds the block (the old guess from M_world moved the outline about half as far).
+        // The camera turned 0.9 rad: the same quad in view, its world matrix turned the other way.
+        const float ct = std::cos(0.9f), st = std::sin(0.9f);
+        const Matrix turned_back{{ct,0,st,0, 0,1,0,0, -st,0,ct,0, 0,0,0,1}};
+        const auto moved = patch(vertex_without_camera, options);
+        expect(moved.cameras == 1, "no camera block added to a shader without one");
+        const auto stereo = gpu.draw(moved.words, lit.words, combined, turned_back*quad);
+        for (int e = 0; e < 2; ++e) {
+            const auto reference = gpu.draw(vertex_without_camera, fragment, projection*translation(-eye[e], 0, 0)*quad, quad);
+            const auto wrong = coverage_difference(stereo, e, reference, 0);
+            expect(wrong <= 8, "turned view: eye "+std::to_string(e)+" differs from a moved camera in "+std::to_string(wrong)+" pixels");
+        }
+    }
+    expect(patch(vertex_with_camera, options).cameras == 0, "a camera block was added to a shader that has one");
     const auto moved = patch(vertex_with_camera, options).words;
     const auto plain = gpu.draw(moved, lit.words, combined, quad), scaled = gpu.draw(moved, lit.words, combined, quad, 0.5f);
     expect(!coverage_difference(plain, 0, scaled, 0) && !coverage_difference(plain, 1, scaled, 1), "a shader that scales its depth gets another eye distance");
@@ -111,7 +126,7 @@ void corpus_tests(const std::filesystem::path& captures, const std::string& vali
     x4vr::SpirvPatchOptions options; options.eye_x[0] = -0.032f; options.eye_x[1] = 0.032f;
     std::set<std::string> seen;
     std::map<std::string, int> refused;
-    uint32_t world = 0, unchanged = 0, positions = 0, lights = 0, directions = 0, bindless = 0, invalid = 0, has_matrix = 0;
+    uint32_t world = 0, unchanged = 0, positions = 0, lights = 0, directions = 0, bindless = 0, invalid = 0, has_matrix = 0, motions = 0, motion_missed = 0, cameras = 0;
     Words broken;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(captures)) {
         if (entry.path().extension() != ".spv") continue;
@@ -127,7 +142,7 @@ void corpus_tests(const std::filesystem::path& captures, const std::string& vali
             continue;
         }
         world += r.world; unchanged += r.words == words;
-        positions += r.positions; lights += r.lights; directions += r.directions; bindless += r.bindless;
+        positions += r.positions; lights += r.lights; directions += r.directions; bindless += r.bindless; motions += r.motions; motion_missed += r.motion_missed; cameras += r.cameras;
         if (r.world) expect(r.positions > 0, "a world shader was not shifted: "+entry.path().string());
         else has_matrix += bytes.find("M_worldviewprojection") != std::string::npos;
         if (r.world && broken.empty()) broken = r.words;
@@ -145,6 +160,9 @@ void corpus_tests(const std::filesystem::path& captures, const std::string& vali
     // A few of X4's shaders declare the object block without projecting with it (8 of 823). Many more
     // means that the patcher no longer recognises the matrix.
     expect(has_matrix*20 <= seen.size(), std::to_string(has_matrix)+" shaders have M_worldviewprojection but are not shifted");
+    // Every shader that reads last frame's matrix stores its product in one output (IO_mv) that moves with the eye.
+    expect(!motion_missed, std::to_string(motion_missed)+" shaders read M_prevworldviewprojection, but their motion output was not found");
+    std::printf("X4 shaders: %u motion vector outputs moved with the eye, %u camera blocks added\n", motions, cameras);
     std::printf("X4 shaders: %zu modules, %u world, %u need no patch, %u invalid; %u position, %u lighting, %u direction (left alone), %u texture places\n",
                 seen.size(), world, unchanged, invalid, positions, lights, directions, bindless);
     for (const auto& [reason, count] : refused) std::printf("  refused: %d, %s\n", count, reason.c_str());

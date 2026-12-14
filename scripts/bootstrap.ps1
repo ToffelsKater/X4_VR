@@ -43,6 +43,22 @@ if ($LASTEXITCODE -ne 0 -or $revision -ne $minhookCommit) {
     throw "Expected MinHook $minhookCommit; found $revision. Existing checkout unchanged."
 }
 Write-Output "MinHook: $revision"
+# NVIDIA Streamline headers (MIT): the version X4 9.00 ships next to X4.exe, for native stereo DLSS.
+$streamlinePath = Join-Path $projectRoot 'external/Streamline'
+$streamlineCommit = '4bcd1fbe8d4f38b50ec86817f1f7cecc55db9779' # v2.7.30
+if (-not (Test-Path -LiteralPath $streamlinePath)) {
+    git clone --filter=blob:none --sparse --no-checkout https://github.com/NVIDIA-RTX/Streamline.git $streamlinePath
+    if ($LASTEXITCODE -ne 0) { throw 'Streamline clone failed' }
+    git -C $streamlinePath sparse-checkout set include
+    if ($LASTEXITCODE -ne 0) { throw 'Streamline sparse checkout failed' }
+    git -C $streamlinePath checkout --detach $streamlineCommit
+    if ($LASTEXITCODE -ne 0) { throw 'Pinned Streamline revision checkout failed' }
+}
+$revision = git -C $streamlinePath rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $revision -ne $streamlineCommit) {
+    throw "Expected Streamline $streamlineCommit; found $revision. Existing checkout unchanged."
+}
+Write-Output "Streamline: $revision"
 $openxrPath = Join-Path $projectRoot 'external/OpenXR-SDK'
 $openxrCommit = 'f2448a8797c85814aa892efc1ab8707900fbcc78' # release-1.1.63
 if (-not (Test-Path -LiteralPath $openxrPath)) {
