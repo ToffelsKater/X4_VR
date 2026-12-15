@@ -18,3 +18,9 @@ body when publishing, then clear this file.
 <!-- v0.7.2 (pre-release) shipped DLSS per eye, the outline fix, the loading picture and the
      graphics settings window. Checks still owed from it: DLAA and the other DLSS modes, ghosting in
      fast motion, GPU cost of the second DLSS evaluation, DLSS under OpenXR. -->
+
+### Launcher
+
+- When "Play X4 in VR" is greyed out, the line under it now says why and what to do: close X4,
+  wait while X4 starts or closes, put the X4 VR folder inside the X4 game folder, or download the
+  mod again when a file is missing.

@@ -31,7 +31,8 @@ using namespace x4vr::launcher;
 namespace {
 enum Id { ProfileBox = 100, SaveButton, DeleteButton, ModeAlternate, ModePair, ModeMono, ModeNative, ScaleBar, ScaleText,
           PredictBar, PredictText, AsyncBox, ExternalBox, SharedBox, RecenterButton, RuntimeBox, WidthEdit, HeightEdit, ChecksText, FixButton, StatusText, PlayButton, TrackerButton,
-          HudEdit, HudApply, HudRemove, HudText, SeatBox, ReportButton, ScreenDistanceEdit, ScreenWidthEdit, PanelEdit, HudFixedBox, FootEdit, GraphicsButton };
+          HudEdit, HudApply, HudRemove, HudText, SeatBox, ReportButton, ScreenDistanceEdit, ScreenWidthEdit, PanelEdit, HudFixedBox, FootEdit, GraphicsButton, PlayHint };
+constexpr const wchar_t* play_hint = L"In game: Ctrl+F12 recenters, Ctrl+F11 switches to the flat theater screen and back.";
 constexpr const wchar_t* project_url = L"https://github.com/ToffelsKater/X4_VR";
 
 struct App {
@@ -691,7 +692,10 @@ void refresh_status() {
     SetWindowTextW(app.controls[ChecksText], widen(lines).c_str());
     EnableWindow(app.controls[FixButton], failing && !x4);
     EnableWindow(app.controls[GraphicsButton], !x4 && !xml.empty());
-    EnableWindow(app.controls[PlayButton], !x4 && !app.game && missing.empty());
+    // The line under Play says why it is greyed out; with nothing blocking, the in-game keys.
+    const auto blocked = play_blocked(x4, app.game != nullptr, missing);
+    EnableWindow(app.controls[PlayButton], blocked.empty());
+    SetWindowTextW(app.controls[PlayHint], blocked.empty() ? play_hint : widen("\xE2\x9C\x97 "+blocked).c_str());
     EnableWindow(app.controls[TrackerButton], !tracker);
 
     const auto hud = get(installed_hud(), "scale");
@@ -893,7 +897,7 @@ void create_controls() {
     add(L"BUTTON", L"Fix head-tracking path", BS_PUSHBUTTON | WS_TABSTOP, 28, 826, 180, 26, TrackerButton);
     add(L"BUTTON", L"Play X4 in VR", BS_DEFPUSHBUTTON | WS_TABSTOP, 16, 870, 376, 40, PlayButton);
     add(L"BUTTON", L"Report a bug", BS_PUSHBUTTON | WS_TABSTOP, 400, 870, 104, 40, ReportButton);
-    add(L"STATIC", L"In game: Ctrl+F12 recenters, Ctrl+F11 switches to the flat theater screen and back.", 0, 16, 918, 488, 20, 0);
+    add(L"STATIC", play_hint, 0, 16, 918, 488, 20, PlayHint);
     SendMessageW(app.controls[ScaleBar], TBM_SETRANGE, TRUE, MAKELPARAM(50, 200));
     SendMessageW(app.controls[PredictBar], TBM_SETRANGE, TRUE, MAKELPARAM(0, 60));
     SendMessageW(app.controls[RuntimeBox], CB_ADDSTRING, 0, LPARAM(L"OpenVR (SteamVR)"));
@@ -903,6 +907,13 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM w, LPARAM l) {
     switch (message) {
     case WM_HSCROLL: controls_changed(); return 0;
     case WM_TIMER: refresh_status(); return 0;
+    case WM_CTLCOLORSTATIC: // the reason under a greyed-out Play button in red
+        if (HWND(l) == app.controls[PlayHint] && !IsWindowEnabled(app.controls[PlayButton])) {
+            SetTextColor(HDC(w), RGB(200, 0, 0));
+            SetBkColor(HDC(w), GetSysColor(COLOR_BTNFACE));
+            return LRESULT(GetSysColorBrush(COLOR_BTNFACE));
+        }
+        break;
     case WM_COMMAND: {
         const int id = LOWORD(w), code = HIWORD(w);
         if (id == ProfileBox && code == CBN_SELCHANGE) {

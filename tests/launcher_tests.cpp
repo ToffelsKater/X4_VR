@@ -186,5 +186,13 @@ int main() {
     CHECK(kukri.find("@name='con_uianchor']/offset/position/@z\">2.491607<") != std::string::npos);
     CHECK(seat.at("content.xml").find("<dependency id=\"ego_dlc_terran\" optional=\"true\"/>") != std::string::npos);
     CHECK(seat.at("x4vr_seat.txt") == "ships=Kukri\n");
+
+    // Play button: every reason it is greyed out has a line under it; none when it can be pressed.
+    CHECK(play_blocked(false, false, {}).empty());
+    CHECK(play_blocked(true, true, {"..\\X4.exe"}) == "Close X4 first: it is already running.");
+    CHECK(play_blocked(false, true, {"crash_watch.exe"}) == "X4 is starting or closing: wait a few seconds.");
+    CHECK(play_blocked(false, false, {"x4vr_observe.dll", "..\\X4.exe"}).rfind("X4.exe not found", 0) == 0);
+    CHECK(play_blocked(false, false, {"x4vr_observe.dll", "openvr_api.dll"}) ==
+          "Missing x4vr_observe.dll: download the mod again (source: scripts\\install.ps1).");
     std::printf("launcher logic ok\n");
 }

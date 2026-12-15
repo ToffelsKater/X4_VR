@@ -238,6 +238,17 @@ inline std::string gfx_apply(std::string xml, const std::vector<int>& picked, in
     return xml;
 }
 
+// Why "Play X4 in VR" is greyed out, and what to do; empty when it can be pressed. One line under
+// the button, so only the first reason. missing: missing build files, X4.exe as "..\X4.exe".
+inline std::string play_blocked(bool x4_running, bool game_process, const std::vector<std::string>& missing) {
+    if (x4_running) return "Close X4 first: it is already running.";
+    if (game_process) return "X4 is starting or closing: wait a few seconds.";
+    for (const auto& file : missing)
+        if (file == "..\\X4.exe") return "X4.exe not found: put the X4 VR folder inside the X4 game folder.";
+    if (!missing.empty()) return "Missing "+missing.front()+": download the mod again (source: scripts\\install.ps1).";
+    return {};
+}
+
 // Last line of pair_stats.txt: "tick submits stale_L stale_R late failed fallback ...".
 struct Stats { int fps, late, repeated; };
 inline bool parse_stats_line(const std::string& line, Stats& stats) {
