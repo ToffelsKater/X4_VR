@@ -19,15 +19,5 @@ body when publishing, then clear this file.
      graphics settings window. Checks still owed from it: DLAA and the other DLSS modes, ghosting in
      fast motion, GPU cost of the second DLSS evaluation, DLSS under OpenXR. -->
 
-### Launcher
-
-- When "Play X4 in VR" is greyed out, the line under it now says why and what to do: close X4,
-  wait while X4 starts or closes, put the X4 VR folder inside the X4 game folder, or download the
-  mod again when a file is missing.
-
-### Fixes
-
-- X4 no longer fails to start with "Error with Vulkan runtime ... vkCreateDevice failed with code -3
-  (VK_ERROR_INITIALIZATION_FAILED)" when OFXR-Bridge is installed. OFXR-Bridge's Vulkan layer asked
-  our layer for its device-creation function in a way our layer didn't answer, so device creation
-  failed. Not yet tested with OFXR-Bridge itself.
+<!-- v0.7.3 (pre-release) shipped the OFXR-Bridge startup fix and the launcher's Play reason.
+     Check still owed: a player with OFXR-Bridge confirms X4 starts. -->
