@@ -24,3 +24,10 @@ body when publishing, then clear this file.
 - When "Play X4 in VR" is greyed out, the line under it now says why and what to do: close X4,
   wait while X4 starts or closes, put the X4 VR folder inside the X4 game folder, or download the
   mod again when a file is missing.
+
+### Fixes
+
+- X4 no longer fails to start with "Error with Vulkan runtime ... vkCreateDevice failed with code -3
+  (VK_ERROR_INITIALIZATION_FAILED)" when OFXR-Bridge is installed. OFXR-Bridge's Vulkan layer asked
+  our layer for its device-creation function in a way our layer didn't answer, so device creation
+  failed. Not yet tested with OFXR-Bridge itself.

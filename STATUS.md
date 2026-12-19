@@ -121,6 +121,42 @@ Eye dump: create `reports/captures/dump.txt`, which writes `eye-0.raw`, `eye-1.r
 
 ## Known limits / next work
 
+- **TODO: errors when players run OFXR-Bridge alongside this mod (added 2026-12-16).**
+  OFXR-Bridge (github.com/tig3rmast3r/OFXR-Bridge, GPL-3.0, beta, v0.5.0 from 2026-12-10) is a
+  frame-generation tool for OpenXR games. It inserts generated frames between real ones, runs from a
+  tray app (`OFXRBridgeTray.exe`) and hooks in as an OpenXR layer (it has a `layer/` folder with
+  `ofxr_bridge.ini` and writes logs to a `RuntimeLayer` folder). It supports D3D11/12 and, marked
+  experimental, Vulkan, on SteamVR, VDXR and Pimax OpenXR. Its README doesn't mention X4.
+  Players use it together with our mod and get errors. No report with error text has reached our
+  issues or bug reports yet (checked 2026-12-16).
+  **Found 2026-12-19:** a player's X4 failed at startup with "vkCreateDevice failed with code -3
+  (VK_ERROR_INITIALIZATION_FAILED)". OFXR also registers an implicit Vulkan layer
+  (`src/vulkan_layer/vulkan_queue_layer.cpp`, a mutex per VkQueue, disable with
+  `OFXR_DISABLE_VULKAN_QUEUE_LAYER=1`). Its `vkCreateDevice` looks up the next layer's
+  `vkCreateDevice` with a null instance and returns -3 if it gets null. Our
+  `vkGetInstanceProcAddr` returned null for that query, so with OFXR above our layer X4 could not
+  create its device. Fixed on main (our layer now answers `vkCreateDevice` without an instance, as
+  the loader's terminator does; test `layer_entry`). Not yet confirmed by the player. OFXR also
+  appends `VK_KHR_external_semaphore_win32` (and capabilities) to the device extension list our
+  OpenXR backend gets from `xrGetVulkanDeviceExtensionsKHR`. Steps 3-4 below still apply to running
+  both together.
+  Steps:
+  1. Collect the exact error text and setup from players: our backend (OpenVR or OpenXR), runtime,
+     OFXR version, whether native stereo was on, and a bug report zip. Ask on Discord and GitHub.
+  2. Find out how OFXR registers its layer (implicit API layer under
+     `HKLM\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit` or HKCU, or something else). If it's
+     implicit, the OpenXR loader we link statically loads it into our OpenXR session without asking.
+     With the OpenVR backend it should only matter through OpenComposite.
+  3. Reproduce with OFXR v0.5.0 installed, on both backends, and read its `RuntimeLayer` logs. Likely
+     friction points: X4 is Vulkan (OFXR's Vulkan path is experimental), we submit from our own
+     thread with our own swapchain and timing, and frame generation fights our async submission and
+     AFR. OFXR also asks for SteamVR Motion Smoothing to be off.
+  4. Fix or work around: make the two work together if the cause is on our side. Otherwise detect the
+     OFXR layer and say so in the launcher, with the fix (for example "turn OFXR off for X4" or "use
+     the OpenVR backend"), the same way the Play button now gives its reason (355fd43).
+  OFXR is GPL-3.0: use facts from its documentation and logs only, copy no code (same rule as
+  X4VRMOD).
+
 - **HIGH PRIORITY: native stereo through Vulkan multiview and a clip-space eye matrix
   (issue #16, 2026-11-28, in progress).** RSRaven pointed to Patola's X4VRMOD
   (github.com/Patola/X4VRMOD, v1.0.0, Linux only), which draws both eyes inside X4's Vulkan

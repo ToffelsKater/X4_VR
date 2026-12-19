@@ -1840,9 +1840,13 @@ PFN_vkVoidFunction device_intercept(const char* name) {
 EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, const char* name) {
     if (!name) return nullptr;
 #define MATCH(fn) if (!std::strcmp(name, "vk" #fn)) return reinterpret_cast<PFN_vkVoidFunction>(vk##fn);
-    MATCH(GetInstanceProcAddr) MATCH(CreateInstance)
+    // vkCreateDevice also without an instance: the loader's terminator answers that query, and a
+    // layer above ours may ask it so (OFXR-Bridge's Vulkan layer does, and fails device creation
+    // with VK_ERROR_INITIALIZATION_FAILED when it gets null). Our vkCreateDevice finds its
+    // instance from the physical device.
+    MATCH(GetInstanceProcAddr) MATCH(CreateInstance) MATCH(CreateDevice)
     if (!instance) return nullptr;
-    MATCH(GetDeviceProcAddr) MATCH(DestroyInstance) MATCH(CreateDevice)
+    MATCH(GetDeviceProcAddr) MATCH(DestroyInstance)
 #undef MATCH
     const auto data = instance_for(instance); if (!data) return nullptr;
     const auto next = data->gipa(instance, name);
